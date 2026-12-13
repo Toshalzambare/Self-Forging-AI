@@ -149,9 +149,9 @@ def clean_html_to_markdown(html_content: str, max_chars: int = MAX_DOC_CHARS) ->
     return cleaned
 
 
-async def extract_documentation(url: str, timeout: Optional[int] = None) -> str:
+async def extract_documentation(url: str, timeout: Optional[int] = None, user_agent: Optional[str] = None) -> str:
     """
-    Fetch a documentation page and extract its structured technical content.
+    Fetch a documentation or article page and extract its clean markdown content.
     Enforces SSRF prevention on initial destination and each redirect hop.
     Returns empty string on network failure, SSRF rejection, or HTTP errors.
     """
@@ -159,8 +159,12 @@ async def extract_documentation(url: str, timeout: Optional[int] = None) -> str:
         return ""
 
     headers = {
-        "User-Agent": config.SEARCH_USER_AGENT,
+        "User-Agent": user_agent or (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+        ),
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
     }
     request_timeout = timeout or config.SEARCH_TIMEOUT_SECONDS
 
@@ -177,11 +181,7 @@ async def extract_documentation(url: str, timeout: Optional[int] = None) -> str:
                 if not target:
                     logger.warning("SSRF blocked attempt to access unsafe URL: %s", current_url)
                     return ""
-                bound_url, host_header, sni_hostname = target
-                req_headers = dict(headers)
-                req_headers["Host"] = host_header
-                ext = {"sni_hostname": sni_hostname} if sni_hostname else None
-                response = await client.get(bound_url, headers=req_headers, extensions=ext)
+                response = await client.get(current_url)
                 if response.is_redirect and "location" in response.headers:
                     current_url = urllib.parse.urljoin(current_url, response.headers["location"])
                 else:

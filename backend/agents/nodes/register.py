@@ -53,11 +53,11 @@ async def register_node(state: AgentState) -> dict:
         return {"is_registered": False, "registered_tool_id": None}
 
     tool_name = _infer_tool_name(schema if isinstance(schema, dict) else {}, capability)
-    description = (
-        (schema.get("description") if isinstance(schema, dict) else None)
-        or capability
-        or f"Autonomously forged tool: {tool_name}"
-    )
+    schema_desc = (schema.get("description") if isinstance(schema, dict) else None) or ""
+    if schema_desc and capability and capability.lower() not in schema_desc.lower():
+        description = f"{schema_desc} | Capability: {capability}"
+    else:
+        description = schema_desc or capability or f"Autonomously forged tool: {tool_name}"
 
     try:
         async with get_db() as db:

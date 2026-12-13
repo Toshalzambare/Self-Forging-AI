@@ -175,3 +175,22 @@ def test_profiler_blocks_dunder_name_references():
     code = 'def execute():\n    return __builtins__["exec"]("1")'
     v = check_security(code)
     assert any("Restricted dunder name reference detected: '__builtins__'" in err for err in v)
+
+
+def test_profiler_allows_safe_binary_and_memory_io_imports():
+    safe_code = """
+import csv
+import zlib
+import struct
+import binascii
+from xml.sax.saxutils import escape
+from io import BytesIO, StringIO
+def execute():
+    buf = BytesIO()
+    buf.write(zlib.compress(struct.pack('<I', 42)))
+    return escape(binascii.hexlify(buf.getvalue()).decode())
+"""
+    assert check_security(safe_code) == []
+    assert any("Banned" in e for e in check_security("import io\nio.open('x')"))
+    assert any("Banned" in e for e in check_security("from io import open"))
+    assert any("Banned" in e for e in check_security("from io import *"))

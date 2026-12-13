@@ -26,12 +26,11 @@ const AttachmentPicker = ({
 
   return (
     <div>
-      {/* Hidden File Input */}
+      {/* Hidden File Input (accepts all document, data, Office, PDF, text & code types) */}
       <input
         ref={fileInputRef}
         type="file"
         multiple
-        accept=".pdf,.txt,.md,.json,.csv,.py"
         className="hidden"
         onChange={handleFileChange}
         disabled={disabled || isUploading}
@@ -43,7 +42,7 @@ const AttachmentPicker = ({
         onClick={() => fileInputRef.current?.click()}
         disabled={disabled || isUploading}
         className="w-9 h-9 rounded-xl flex items-center justify-center text-slate-400 hover:text-indigo-400 hover:bg-slate-800/80 transition disabled:opacity-40 disabled:cursor-not-allowed"
-        title="Attach document (PDF, Text, CSV, JSON, Python)"
+        title="Attach any file (PDF, Word, Excel, PowerPoint, CSV, JSON, Text, Code...)"
       >
         <span className="material-symbols-outlined text-[20px]">
           {isUploading ? 'progress_activity' : 'attach_file'}
@@ -64,7 +63,13 @@ export const AttachmentPreviewBar = ({ attachments = [], onRemoveAttachment, isU
           className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg bg-slate-800/90 border border-slate-700/60 text-xs text-slate-200 shadow-sm"
         >
           <span className="material-symbols-outlined text-[15px] text-indigo-400">
-            {att.filename?.endsWith('.pdf') ? 'picture_as_pdf' : 'description'}
+            {att.filename?.match(/\.pdf$/i)
+              ? 'picture_as_pdf'
+              : att.filename?.match(/\.(xlsx|xls|csv|ods|tsv)$/i)
+              ? 'table_chart'
+              : att.filename?.match(/\.(pptx|ppt|odp)$/i)
+              ? 'slideshow'
+              : 'description'}
           </span>
           <span className="truncate max-w-[140px] text-[11px] font-medium" title={att.filename}>
             {att.filename}

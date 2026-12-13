@@ -88,6 +88,33 @@ def test_gate_one_healthy_admission():
     assert "Gate 1 passed" in msg
 
 
+def test_gate_one_admits_tool_with_optional_default_parameters():
+    """Verify Gate 1 does not penalize tools whose parameters are optional with defaults."""
+    schema = {
+        "required": [],
+        "properties": {
+            "seed": {"type": ["integer", "null"], "default": None},
+            "min_fee": {"type": "number", "default": 100.0},
+            "max_fee": {"type": "number", "default": 5000.0},
+            "filename": {"type": "string", "default": "random_data.xlsx"},
+            "num_rows": {"type": "integer", "default": 10},
+        },
+    }
+    tool = Tool(
+        name="random_dataset_generator",
+        description="Generate random data containing names, fees, and mobile numbers in Excel",
+        code="def execute(seed=None, min_fee=100.0, max_fee=5000.0, filename='random_data.xlsx', num_rows=10): return {}",
+        schema_json=schema,
+    )
+    is_admissible, score, msg = evaluate_effectiveness(
+        tool,
+        "make random data with names, fees, mobile numbers in excel",
+        arguments={},
+    )
+    assert is_admissible is True
+    assert score >= 0.65
+
+
 def test_gate_two_passing_and_failing_regression():
     """Verify Gate 2 runs tests and catches code regressions."""
     # 1. Passing tests

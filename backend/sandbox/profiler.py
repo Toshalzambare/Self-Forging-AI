@@ -6,6 +6,14 @@ ALLOWED_MODULES = {
     "hashlib", "base64", "copy", "bisect", "heapq", "functools",
     "typing", "pydantic", "urllib", "asyncio", "dataclasses",
     "enum", "uuid", "zoneinfo", "pytest", "generated_tool",
+    # Safe pure-computation formatting, compression, binary-packing & text stdlib modules
+    "csv", "zlib", "struct", "binascii", "gzip", "html", "xml",
+    "textwrap", "difflib", "calendar", "hmac", "secrets", "operator", "array",
+}
+
+# Explicit pure-memory constructors permitted from otherwise restricted modules
+SAFE_FROM_IMPORTS = {
+    "io": {"BytesIO", "StringIO"},
 }
 
 BANNED_MODULES = {
@@ -88,6 +96,12 @@ def check_security(code: str) -> list[str]:
                     violations.append(f"Banned module import detected: {alias.name}")
         elif isinstance(node, ast.ImportFrom):
             if node.module:
+                if node.module in SAFE_FROM_IMPORTS:
+                    allowed_names = SAFE_FROM_IMPORTS[node.module]
+                    for alias in node.names:
+                        if alias.name == "*" or alias.name not in allowed_names:
+                            violations.append(f"Banned import detected: {node.module}.{alias.name}")
+                    continue
                 if node.module in BANNED_MODULES or ".subprocess" in f".{node.module}":
                     violations.append(f"Banned module import detected: {node.module}")
                 else:

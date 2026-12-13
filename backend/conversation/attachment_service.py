@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from registry.models import ConversationAttachment, Conversation
+from registry.session_id import is_valid_session_id, is_valid_uuid
 
 
 class AttachmentService:
@@ -35,7 +36,7 @@ class AttachmentService:
         extracted_text: Optional[str] = None,
     ) -> Optional[ConversationAttachment]:
         """Validate conversation ownership and insert attachment record."""
-        if not AttachmentService._is_valid_uuid(conversation_id) or not AttachmentService._is_valid_uuid(user_id):
+        if not is_valid_session_id(conversation_id) or not is_valid_uuid(user_id):
             return None
 
         # Verify conversation belongs to user
@@ -56,7 +57,7 @@ class AttachmentService:
             content_type=content_type,
             size_bytes=size_bytes,
             s3_key=s3_key,
-            extracted_text=extracted_text,
+            extracted_text=extracted_text.replace("\x00", "") if isinstance(extracted_text, str) else extracted_text,
             created_at=datetime.now(timezone.utc),
         )
         db.add(attachment)
@@ -70,7 +71,7 @@ class AttachmentService:
         user_id: str,
     ) -> List[ConversationAttachment]:
         """List all attachments for a specific conversation belonging to the user."""
-        if not AttachmentService._is_valid_uuid(conversation_id) or not AttachmentService._is_valid_uuid(user_id):
+        if not is_valid_session_id(conversation_id) or not is_valid_uuid(user_id):
             return []
 
         stmt = (

@@ -3,6 +3,7 @@ import { API_BASE_URL, apiFetch } from '../../config.js';
 
 export function useConversationAttachments(activeId, showToast, ensureConversation) {
   const [attachments, setAttachments] = useState([]);
+  const [pendingIds, setPendingIds] = useState([]);
   const [isUploading, setIsUploading] = useState(false);
   const activeUploadsCountRef = useRef(0);
   const pendingConvRef = useRef(null);
@@ -13,6 +14,7 @@ export function useConversationAttachments(activeId, showToast, ensureConversati
 
   // Fetch attachments when active conversation changes
   useEffect(() => {
+    setPendingIds([]);
     if (!activeId) {
       setAttachments([]);
       return;
@@ -69,6 +71,7 @@ export function useConversationAttachments(activeId, showToast, ensureConversati
         const uploaded = data.attachment;
         if (targetConvId === activeIdRef.current) {
           setAttachments((prev) => [...prev, uploaded]);
+          setPendingIds((prev) => [...prev, uploaded.id]);
         }
         showToast?.('Document Attached', `${uploaded.filename} uploaded and parsed for context.`);
         return uploaded;
@@ -95,6 +98,7 @@ export function useConversationAttachments(activeId, showToast, ensureConversati
           method: 'DELETE',
         });
         setAttachments((prev) => prev.filter((a) => a.id !== attachmentId));
+        setPendingIds((prev) => prev.filter((id) => id !== attachmentId));
         showToast?.('Removed', 'Document attachment removed.');
       } catch (err) {
         console.error('Failed to delete attachment:', err);
@@ -104,16 +108,24 @@ export function useConversationAttachments(activeId, showToast, ensureConversati
     [activeId, showToast]
   );
 
-  const clearAttachments = useCallback(() => {
-    setAttachments([]);
+  const clearPendingAttachments = useCallback((sentIds = []) => {
+    if (!sentIds || !sentIds.length) {
+      setPendingIds([]);
+      return;
+    }
+    const idSet = new Set(sentIds);
+    setPendingIds((prev) => prev.filter((id) => !idSet.has(id)));
   }, []);
+
+  const pendingAttachments = attachments.filter((a) => pendingIds.includes(a.id));
 
   return {
     attachments,
+    pendingAttachments,
     isUploading,
     uploadAttachment,
     removeAttachment,
-    clearAttachments,
+    clearPendingAttachments,
   };
 }
 

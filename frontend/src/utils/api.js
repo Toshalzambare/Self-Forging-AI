@@ -245,3 +245,35 @@ export async function authGetMe() {
 export async function authGetSessions() {
   return apiFetch('/api/auth/sessions');
 }
+
+/**
+ * Authenticated binary/text file download helper (handles 401 refresh & Blob save).
+ */
+export async function downloadAuthenticatedFile(path, filename = 'download') {
+  const url = path.startsWith('http') ? path : `${API_BASE_URL}${path}`;
+  let token = getAccessToken();
+  let res = await fetch(url, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+
+  if (res.status === 401) {
+    token = await refreshTokens();
+    res = await fetch(url, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+  }
+
+  if (!res.ok) {
+    throw new Error(`Download failed (HTTP ${res.status})`);
+  }
+
+  const blob = await res.blob();
+  const objUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objUrl;
+  a.download = filename || 'download';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(objUrl);
+}

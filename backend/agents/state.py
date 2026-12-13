@@ -36,6 +36,7 @@ class AgentState(TypedDict):
     # Attached document contents and metadata uploaded by user
     document_context: str
     attachments: List[dict]
+    web_results: List[dict]
 
     # Authenticated user/tenant ID for namespace isolation
     user_id: str
@@ -46,6 +47,9 @@ class AgentState(TypedDict):
 
     # Pre-extracted arguments for execute(**args) to avoid redundant LLM calls
     tool_arguments: dict
+
+    # Related base tool context passed to forge_node when specializing or evolving an existing tool
+    base_tool_context: Optional[dict]
 
     # Tool registration status & UUID in database
     is_registered: bool
@@ -65,7 +69,9 @@ class AgentState(TypedDict):
     # Dedicated test suite missing/unrunnable flag
     test_suite_missing: bool
 
-    # Active LLM model identifier for runtime dispatch
+    # Active LLM model identifier and response length budget
     model: str
+    response_max_tokens: int
+    response_detail_level: str
 
 

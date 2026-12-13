@@ -26,11 +26,19 @@ from observability.events import (
 from registry.database import get_db
 from registry.models import Message
 from settings.models_router import get_user_selected_model
+from settings.response_config_router import resolve_user_response_settings
 
 logger = logging.getLogger(__name__)
 
 # Compile graph singleton
 _graph = None
+_ACTIVE_PIPELINE_TASKS: Dict[str, asyncio.Task] = {}
+
+
+def is_conversation_running(conversation_id: str) -> bool:
+    """Return True if a background agent pipeline task is currently executing for this session."""
+    t = _ACTIVE_PIPELINE_TASKS.get(str(conversation_id))
+    return bool(t and not t.done())
 
 
 def get_agent_graph():
@@ -45,6 +53,9 @@ async def stream_conversation_events(
     user_prompt: str,
     user_id: str,
     model: Optional[str] = None,
+    attachment_ids: Optional[List[str]] = None,
+    max_tokens: Optional[int] = None,
+    detail_level: Optional[str] = None,
 ) -> AsyncGenerator[str, None]:
     """
     Executes the LangGraph agent workflow for a user message while streaming
@@ -63,15 +74,7 @@ async def stream_conversation_events(
             unregister_session_listener(conversation_id, queue)
             return
 
-        # Persist user message
-        await ConversationService.add_message(
-            db,
-            conversation_id=conversation_id,
-            role="user",
-            content=user_prompt,
-        )
-
-        # Retrieve attachments
+        # Retrieve attachments first so we can bind newly sent files onto the user prompt
         raw_attachments = await AttachmentService.list_attachments(db, conversation_id, user_id)
         doc_blocks: List[str] = []
         att_list: List[Dict[str, Any]] = []
@@ -83,12 +86,25 @@ async def stream_conversation_events(
                 "filename": a.filename,
                 "content_type": a.content_type,
                 "size_bytes": a.size_bytes,
+                "created_at": a.created_at.isoformat() if a.created_at else None,
                 "snippet": extracted[:2000] if extracted else "",
             })
             if remaining_budget > 0 and extracted:
                 snippet = extracted[:min(8000, remaining_budget)]
                 remaining_budget -= len(snippet)
                 doc_blocks.append(f"=== ATTACHED FILE: {a.filename} ===\n{snippet}\n=== END OF FILE ===")
+
+        sent_id_set = {str(aid) for aid in (attachment_ids or [])}
+        sent_atts = [a for a in att_list if a["id"] in sent_id_set] if sent_id_set else []
+
+        # Persist user message with any attachments sent alongside this prompt
+        await ConversationService.add_message(
+            db,
+            conversation_id=conversation_id,
+            role="user",
+            content=user_prompt,
+            forge_data={"attachments": sent_atts} if sent_atts else None,
+        )
 
         document_context = "\n\n".join(doc_blocks)
 
@@ -118,10 +134,15 @@ async def stream_conversation_events(
         if chunk:
             await queue.put({"type": "token", "payload": {"chunk": chunk}})
 
+    _, eff_max_tokens, eff_detail_tier = resolve_user_response_settings(
+        user_id=user_id, override_detail=detail_level, override_max_tokens=max_tokens
+    )
     initial_state = {
         "messages": history_messages,
         "task": user_prompt,
         "model": (model or get_user_selected_model(user_id) or "").strip(),
+        "response_max_tokens": eff_max_tokens,
+        "response_detail_level": eff_detail_tier,
         "missing_capability": "",
         "generated_code": "",
         "generated_schema": {},
@@ -200,6 +221,13 @@ async def stream_conversation_events(
             await queue.put({"type": "error", "payload": {"detail": f"Execution error: {str(e)}"}})
 
     pipeline_task = asyncio.create_task(run_pipeline())
+    cid_key = str(conversation_id)
+    _ACTIVE_PIPELINE_TASKS[cid_key] = pipeline_task
+    pipeline_task.add_done_callback(
+        lambda t, k=cid_key: _ACTIVE_PIPELINE_TASKS.pop(k, None)
+        if _ACTIVE_PIPELINE_TASKS.get(k) is t
+        else None
+    )
 
     # 4. Stream consumer yielding SSE frames
     try:
@@ -208,22 +236,12 @@ async def stream_conversation_events(
             event_type = item.get("type")
             payload = item.get("payload")
 
-            if event_type == "lifecycle":
-                yield format_sse("lifecycle", payload)
-            elif event_type == "thinking":
-                yield format_sse("thinking", payload)
-            elif event_type == "activity":
-                yield format_sse("activity", payload)
-            elif event_type == "token":
-                yield format_sse("token", payload)
-            elif event_type == "done":
-                yield format_sse("done", payload)
-                break
-            elif event_type == "error":
-                yield format_sse("error", payload)
+            if event_type in ("lifecycle", "thinking", "activity", "token"):
+                yield format_sse(event_type, payload)
+            elif event_type in ("done", "error"):
+                yield format_sse(event_type, payload)
                 break
     finally:
         unregister_session_listener(conversation_id, queue)
-        if not pipeline_task.done():
-            pipeline_task.cancel()
+        # Keep background pipeline_task running so navigating away completes & persists to DB
         clear_request_context(ctx_token)

@@ -15,6 +15,9 @@ class MessageCreate(BaseModel):
 class ChatStreamRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=100000)
     model: Optional[str] = None
+    attachment_ids: Optional[List[str]] = None
+    max_tokens: Optional[int] = Field(None, ge=128, le=32768)
+    detail_level: Optional[str] = None
 
 
 class MessageResponse(BaseModel):

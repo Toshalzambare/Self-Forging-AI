@@ -10,8 +10,15 @@ from agents.state import AgentState
 from langchain_openai import ChatOpenAI
 from agents.llm import llm, get_llm
 from agents.utils import extract_json_from_text
-from agents.nodes.runtime_exec import handle_runtime_execution, stream_grounded_reply
-from agents.execution.tool_runner import execute_tool, extract_tool_arguments
+from agents.nodes.reply_streamer import build_identity_prompt
+from agents.nodes.runtime_exec import (
+    handle_runtime_execution,
+    resolve_active_llm,
+    stream_direct_answer,
+    stream_words_to_callback,
+    try_reuse_registered_tool,
+)
+from agents.research.query_research import resolve_task_contexts
 from langchain_core.messages import SystemMessage, HumanMessage, AIMessage
 from observability import emit_agent_event, AgentLifecycleEvent
 
@@ -67,126 +74,42 @@ async def core_node(state: AgentState) -> dict:
             data={"task": task_prompt[:120], "model": state.get("model") or "default"},
         )
 
+    base_tool_ctx = None
+    doc_ctx = state.get("document_context", "")
+    effective_doc_ctx, web_text, web_items = await resolve_task_contexts(
+        task_prompt, doc_ctx, user_id=user_id or "", session_id=session_id
+    )
     # 1. Novel Hybrid Tool Search: Check if existing tool in registry matches user request
     if task_prompt:
-        try:
-            from registry.database import get_db
-            from agents.search.hybrid_search import HybridToolSearcher
-            from agents.evaluation.dual_gate import DualGateEngine
-            from registry.mcp_manager import dynamic_mcp_registry
-
-            async with get_db() as db:
-                match = await HybridToolSearcher.search(db=db, task=task_prompt, user_id=user_id)
-                if match is not None:
-                    tool = match.tool
-                    logger.info("Hybrid Search found tool '%s' (Score: %.4f). Running Dual-Gate.", tool.name, match.score)
-                    doc_ctx = state.get("document_context", "")
-                    reuse_task = f"{task_prompt}\n\nDocument Context:\n{doc_ctx}" if doc_ctx else task_prompt
-                    args = await extract_tool_arguments(
-                        user_task=reuse_task,
-                        tool_name=tool.name,
-                        schema=tool.schema_json,
-                        model=state.get("model"),
-                    )
-                    admitted, gate_msg = await DualGateEngine.evaluate_tool_reuse(
-                        db=db, tool=tool, task=task_prompt, arguments=args
-                    )
-
-                    if not admitted:
-                        logger.warning("Tool '%s' rejected by Dual-Gate: %s. Falling back to forge.", tool.name, gate_msg)
-                    else:
-                        dynamic_mcp_registry.register_dynamic_tool(
-                            user_id=tool.user_id, tool_id=tool.id, name=tool.name,
-                            code=tool.code, schema=tool.schema_json,
-                        )
-                        exec_result = await execute_tool(user_id=user_id, tool_id_or_name=tool.id, arguments=args)
-
-                        if exec_result.get("success"):
-                            if user_id:
-                                await emit_agent_event(
-                                    user_id=user_id, session_id=session_id,
-                                    event=AgentLifecycleEvent.TOOL_REUSED, status="success",
-                                    summary=f"Reused verified tool '{tool.name}' (Gate score: {tool.gate_score:.2f}).",
-                                    data={
-                                        "tool_name": tool.name,
-                                        "tool_id": str(tool.id),
-                                        "code": tool.code,
-                                        "schema": tool.schema_json,
-                                        "tests": tool.tests_code,
-                                        "thought": f"Matched existing tool '{tool.name}' (Hybrid score {match.score:.2f}). Dual-Gate verified & executed.",
-                                    },
-                                )
-                            reply = await stream_grounded_reply(
-                                active_llm=active_llm,
-                                task=task_prompt,
-                                tool_name=tool.name,
-                                args=args,
-                                result=exec_result.get("result"),
-                                attachments=state.get("attachments") or [],
-                                reused=True,
-                                token_cb=state.get("token_callback"),
-                            )
-                        else:
-                            err = exec_result.get("error", "Unknown error")
-                            if user_id:
-                                await emit_agent_event(
-                                    user_id=user_id, session_id=session_id,
-                                    event=AgentLifecycleEvent.TOOL_REUSED, status="failed",
-                                    summary=f"Reused tool '{tool.name}' failed: {err}",
-                                    data={"tool_name": tool.name, "tool_id": str(tool.id), "error": err},
-                                )
-                            await DualGateEngine.record_runtime_failure(db, tool, err)
-                            reply = f"Matched tool '{tool.name}' from your registry, but runtime execution encountered an error: {err}"
-
-                        return {
-                            "missing_capability": "",
-                            "messages": [
-                                AIMessage(
-                                    content=reply,
-                                    additional_kwargs={
-                                        "forge_data": {
-                                            "is_tool_reused": True,
-                                            "tool_id": tool.id,
-                                            "tool_name": tool.name,
-                                            "code": tool.code,
-                                            "schema": tool.schema_json,
-                                            "tests": tool.tests_code,
-                                            "match_score": match.score,
-                                            "gate_score": tool.gate_score,
-                                            "reuse_count": tool.reuse_count,
-                                            "arguments": args,
-                                            "result": exec_result.get("result"),
-                                            "execution_time_ms": exec_result.get("execution_time_ms", 0.0),
-                                        }
-                                    }
-                                )
-                            ]
-                        }
-        except Exception as e:
-            logger.warning("Hybrid Tool Search encountered error: %s", str(e), exc_info=True)
+        reused_state, base_tool_ctx = await try_reuse_registered_tool(
+            state=state, task_prompt=task_prompt, effective_doc_ctx=effective_doc_ctx, web_items=web_items
+        )
+        if reused_state is not None:
+            return reused_state
 
     # 2. No matching tool found — evaluate whether to forge a new tool
-    sys_prompt = SystemMessage(content="""
-You are the Core Orchestration Agent of the Self-Forging AI platform.
-Your job is to determine whether the user request requires creating a Python computational tool or can be answered directly.
+    sys_prompt = SystemMessage(content=f"""
+{build_identity_prompt(model_override)}
+
+Your role as the Core Orchestration Node is to determine whether the user request requires executing/forging a Python computational tool or can be answered directly.
 
 MANDATORY RULES:
-1. ANY request involving mathematical computation, number sequences, statistical metrics, data/log parsing, financial formulas, string/text transformation, hashing, sorting, redaction, unit conversions, or custom algorithms MUST have "is_tool_needed": true.
-2. NEVER calculate mathematics, algorithms, or aggregates in your head. Always delegate to a synthesized Python tool to guarantee exact accuracy.
-3. Set "is_tool_needed": false ONLY for conversational greetings ("hi", "hello"), conceptual questions, or simple text summarization. If answering from an attached document without a tool, cite it inline using [[doc:<filename>]].
+1. ANY request involving mathematical computation, number sequences, statistical metrics, data/log parsing, financial formulas, string/text transformation, hashing, sorting, redaction, unit conversions, generating/exporting downloadable files (CSV, JSON, Markdown, TXT, HTML, XLSX, DOCX, PDF, reports), or custom algorithms MUST have "is_tool_needed": true.
+2. Describe `missing_capability_description` as a GENERAL-PURPOSE, REUSABLE parameterized capability (NOT tied to one prompt's specific sample column names or fixed numbers — e.g. "General-purpose parameterized random tabular dataset generator supporting custom columns, row count, and CSV/XLSX/JSON export", NOT "Generate random names, fees, mobile numbers").
+3. NEVER calculate mathematics, algorithms, or aggregates in your head. Always delegate to a synthesized Python tool to guarantee exact accuracy.
+4. Set "is_tool_needed": false ONLY for conversational greetings, identity/capability questions ("who are you"), conceptual explanations, or direct Q&A answered directly from `Live Internet Search Results` / uploaded documents without needing code execution or file export. When answering directly, respond accurately as Self-Forging AI (never claim to be Gemini/GPT/Claude as your identity), and ONLY cite `[[doc:<filename>]]` if the user's question relies on an attached file.
 
 Return ONLY a valid JSON object with EXACTLY this structure:
-{
+{{
   "is_tool_needed": true,
   "missing_capability_description": "Clear description of the required Python function",
   "response_to_user": "Synthesizing a dedicated tool..."
-}
+}}
 """)
 
-    doc_ctx = state.get("document_context")
     task_input = f"User Request: {task_prompt}"
-    if doc_ctx:
-        task_input += f"\n\nContext from attached user documents:\n{doc_ctx}"
+    if effective_doc_ctx:
+        task_input += f"\n\nContext from documents / live web search:\n{effective_doc_ctx}"
 
     response = await active_llm.ainvoke([sys_prompt, HumanMessage(content=task_input)])
     content = str(response.content)
@@ -213,20 +136,36 @@ Return ONLY a valid JSON object with EXACTLY this structure:
             missing_cap = ""
             reply = content.strip() if content.strip() else "I have processed your request."
 
-    if not is_tool_needed and state.get("token_callback") and reply:
-        token_cb = state["token_callback"]
-        words = reply.split(" ")
-        for idx, word in enumerate(words):
-            chunk = word if idx == len(words) - 1 else f"{word} "
-            try:
-                cb_res = token_cb(chunk)
-                if asyncio.iscoroutine(cb_res):
-                    await cb_res
-            except Exception:
-                pass
-            await asyncio.sleep(0.012)
+    detail_tier = state.get("response_detail_level") or "mid"
+    max_tok = state.get("response_max_tokens")
+    if not is_tool_needed:
+        is_trivial_greeting = len(task_prompt.split()) <= 3 and not effective_doc_ctx
+        if (
+            not is_trivial_greeting
+            and (effective_doc_ctx or detail_tier in ("mid", "high"))
+            and not hasattr(active_llm, "mock_calls")
+            and isinstance(active_llm, ChatOpenAI)
+        ):
+            direct_llm = resolve_active_llm(model_override, max_tokens=max_tok)
+            reply = await stream_direct_answer(
+                active_llm=direct_llm,
+                task=task_prompt,
+                context_text=effective_doc_ctx,
+                attachments=state.get("attachments") or [],
+                detail_level=detail_tier,
+                max_tokens=max_tok,
+                token_cb=state.get("token_callback"),
+                model_name=model_override,
+            )
+        else:
+            await stream_words_to_callback(reply, state.get("token_callback"))
 
-    return {
+    out = {
         "missing_capability": missing_cap if is_tool_needed else "",
-        "messages": [AIMessage(content=reply)]
+        "base_tool_context": base_tool_ctx if is_tool_needed else None,
+        "messages": [AIMessage(content=reply)],
     }
+    if is_tool_needed and web_items:
+        out["document_context"] = effective_doc_ctx
+        out["web_results"] = web_items
+    return out

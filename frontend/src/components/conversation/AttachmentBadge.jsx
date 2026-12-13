@@ -16,10 +16,13 @@ const getFileIcon = (filename = '', contentType = '') => {
   if (lower.endsWith('.json') || contentType.includes('json')) {
     return { icon: 'data_object', color: 'text-amber-400 bg-amber-500/10 border-amber-500/20' };
   }
-  if (lower.endsWith('.csv') || contentType.includes('csv')) {
+  if (lower.match(/\.(xlsx?|csv|ods|tsv)$/) || contentType.includes('csv') || contentType.includes('spreadsheet')) {
     return { icon: 'table_chart', color: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20' };
   }
-  if (lower.endsWith('.py') || lower.endsWith('.js') || lower.endsWith('.ts')) {
+  if (lower.match(/\.(pptx?|odp)$/) || contentType.includes('presentation')) {
+    return { icon: 'slideshow', color: 'text-orange-400 bg-orange-500/10 border-orange-500/20' };
+  }
+  if (lower.match(/\.(py|js|jsx|ts|tsx|java|cpp|go|rs|html|sql|ya?ml|xml)$/)) {
     return { icon: 'code', color: 'text-cyan-400 bg-cyan-500/10 border-cyan-500/20' };
   }
   return { icon: 'description', color: 'text-indigo-400 bg-indigo-500/10 border-indigo-500/20' };

@@ -7,6 +7,7 @@ from agents.llm import llm, resolve_llm
 from agents.utils import extract_json_from_text
 from agents.utils.json_parser import extract_code_fallback
 from agents.research.engine import ResearchEngine
+from agents.research.query_research import hydrate_web_articles_in_args
 from sandbox.profiler import check_security
 from langchain_core.messages import SystemMessage, HumanMessage
 from observability import emit_agent_event, AgentLifecycleEvent
@@ -60,15 +61,19 @@ async def forge_node(state: AgentState) -> dict:
         )
 
     sys_prompt = SystemMessage(content="""
-You are the Tool Forge. Write a standalone, robust Python script implementing the requested capability, its JSON parameter schema, unit tests, and extracted call arguments in one response.
+You are the Tool Forge. Write a standalone, GENERAL-PURPOSE, parameterized Python module implementing the capability, its JSON parameter schema, unit tests, and extracted call arguments in one response.
 Rules:
-1. `python_code`: MUST contain `execute(...)`. Prefer stdlib modules (math, re, collections, itertools, json, datetime, statistics, decimal). Pure computation only (no network, file writes, os/sys/subprocess/eval/exec). Guard against ZeroDivisionError, OverflowError, and invalid numeric inputs safely.
-2. `json_schema`: valid JSON Schema dictionary for `execute(...)` arguments.
-3. `pytest_code`: 4-5 valid pytest functions (`from generated_tool import execute\\nimport pytest\\n...`) verifying realistic scenarios and safe boundary handling (never assert mathematically wrong results; import only pytest, generated_tool, math, json, re, statistics, decimal).
-4. `tool_arguments`: JSON object matching `json_schema` extracted from the user request (use {} if no runtime args are needed).
+1. `tool_name`: clean semantic snake_case name describing the general reusable capability (e.g. `random_dataset_generator`, `loan_underwriting_engine`), NOT hardcoded to specific prompt entities.
+2. `python_code`: MUST contain a general-purpose, parameterized `execute(...)` function where specific columns, filenames, counts, formulas, thresholds, or formats come from arguments with sensible defaults — NEVER hardcode one prompt's sample rows, exact field list, or fixed file values when they can be parameters.
+3. Allowed stdlib modules include math, re, collections, itertools, json, datetime, statistics, decimal, random, csv, zlib, struct, binascii, base64, gzip, html, xml.sax.saxutils, textwrap, hashlib, uuid, and `from io import BytesIO, StringIO`. Pure in-memory computation ONLY (no `import io`, `os`, `sys`, `open()`, `zipfile`, disk I/O, or network). For generated downloadable files, return `"generated_files": [{"filename": ..., "content": ...}]` for text formats (.csv, .json, .md, .txt, .html) OR `"content_base64"` (base64.b64encode(raw_bytes).decode("ascii")) for binary formats (.xlsx/.docx using zlib+struct+binascii+xml.sax.saxutils+BytesIO, .pdf, .zip). Guard against ZeroDivisionError, OverflowError, and invalid inputs.
+4. `json_schema`: valid JSON Schema dictionary for `execute(...)` arguments (with `"title"` matching `tool_name` and `"description"` describing the general capability).
+5. `pytest_code`: 4-5 valid pytest functions (`from generated_tool import execute\\nimport pytest\\n...`) verifying realistic general usage and safe edge cases (no triple quotes).
+6. `tool_arguments`: concise JSON object matching `json_schema` (e.g. `query`, `top_n`, `filename`, thresholds, column names). Do NOT paste large pre-fetched article lists inside `tool_arguments` — leave `articles` omitted or `null` when live search results exist, as the runtime automatically hydrates all fetched `articles`.
+7. NEVER fabricate dummy placeholder records ("In-Memory News Feed", `example.com`, "News Update #1") as runtime fallbacks — require callers to pass `articles`/`items` (raise `ValueError` if empty/missing). For `.docx` exports, generate valid Word OOXML (`[Content_Types].xml`, `_rels/.rels`, `word/document.xml`, and clean `word/styles.xml`) with proper headings, bold titles, metadata, wrapped summaries, and links.
 
 Return ONLY a valid JSON object with newlines escaped as \\n inside double quotes (never use triple quotes \"\"\" inside JSON) with keys:
 {
+  "tool_name": "...",
   "python_code": "...",
   "json_schema": { ... },
   "pytest_code": "...",
@@ -77,14 +82,22 @@ Return ONLY a valid JSON object with newlines escaped as \\n inside double quote
 """)
 
     original_task = state.get("task", "")
-    user_content = f"Please forge a tool for the following capability:\n{capability}"
+    user_content = f"Please forge a general-purpose reusable tool for the following capability:\n{capability}"
+    base_ctx = state.get("base_tool_context")
+    if isinstance(base_ctx, dict) and base_ctx.get("code"):
+        user_content += (
+            f"\n\nExisting Related Base Tool '{base_ctx.get('name', '')}' (evolve/adapt its design cleanly "
+            f"instead of starting from scratch if helpful):\nDescription: {base_ctx.get('description', '')}\n"
+            f"Base Code:\n{str(base_ctx.get('code', ''))[:2500]}"
+        )
     if original_task and original_task.strip() != capability.strip():
-        user_content += f"\n\nOriginal User Request (MUST satisfy every formula, rule, field, and classification verbatim):\n{original_task}"
+        user_content += f"\n\nOriginal User Request (map specific columns/rules/values cleanly into `tool_arguments`!):\n{original_task}"
     if doc_context:
         user_content += f"\n\n{doc_context}"
     user_doc_context = state.get("document_context")
     if user_doc_context:
-        user_content += f"\n\nAttached user document context:\n{user_doc_context}"
+        trimmed_doc = user_doc_context[:2200] + ("\n... [truncated for synthesis; full context supplied at execution]" if len(user_doc_context) > 2200 else "")
+        user_content += f"\n\nDocument / Web Context Preview:\n{trimmed_doc}"
 
     user_prompt = HumanMessage(content=user_content)
 
@@ -94,24 +107,46 @@ Return ONLY a valid JSON object with newlines escaped as \\n inside double quote
 
     pytest_code = ""
     tool_args = {}
+    parsed_tool_name = ""
     try:
         data = extract_json_from_text(content)
-        python_code = data.get("python_code", "")
-        json_schema = data.get("json_schema", {})
-        raw_tests = data.get("pytest_code", "") or ""
-        raw_args = data.get("tool_arguments", {})
-        if isinstance(raw_args, dict):
-            tool_args = raw_args
-        if isinstance(raw_tests, str) and "def test_" in raw_tests:
-            try:
-                ast.parse(raw_tests)
-                if not check_security(raw_tests):
-                    pytest_code = raw_tests
-            except Exception:
-                pytest_code = ""
     except Exception:
-        python_code = extract_code_fallback(str(content), marker="def execute") or "# Error generating code: invalid JSON output"
-        json_schema = {}
+        fallback_code = extract_code_fallback(str(content), marker="def execute")
+        if fallback_code:
+            data = {"python_code": fallback_code, "json_schema": {}}
+        else:
+            retry_prompt = HumanMessage(
+                content=(
+                    f"Output ONLY valid escaped JSON with keys tool_name, python_code (must define execute), and json_schema "
+                    f"for capability: {capability}"
+                )
+            )
+            retry_resp = await active_llm.ainvoke([sys_prompt, retry_prompt])
+            try:
+                data = extract_json_from_text(retry_resp.content)
+            except Exception:
+                data = {
+                    "python_code": extract_code_fallback(str(retry_resp.content), marker="def execute")
+                    or "# Error generating code: invalid JSON output",
+                    "json_schema": {},
+                }
+
+    python_code = data.get("python_code", "") or "# Error generating code: invalid JSON output"
+    json_schema = data.get("json_schema", {}) if isinstance(data.get("json_schema"), dict) else {}
+    parsed_tool_name = str(data.get("tool_name") or "").strip()
+    if parsed_tool_name and not json_schema.get("title"):
+        json_schema["title"] = parsed_tool_name
+    raw_tests = data.get("pytest_code", "") or ""
+    raw_args = data.get("tool_arguments", {})
+    if isinstance(raw_args, dict):
+        tool_args = hydrate_web_articles_in_args(raw_args, json_schema, state.get("web_results") or [])
+    if isinstance(raw_tests, str) and "def test_" in raw_tests:
+        try:
+            ast.parse(raw_tests)
+            if not check_security(raw_tests):
+                pytest_code = raw_tests
+        except Exception:
+            pytest_code = ""
 
     if user_id and python_code:
         tool_label = (json_schema.get("title") or json_schema.get("name") or "forged_tool") if isinstance(json_schema, dict) else "forged_tool"

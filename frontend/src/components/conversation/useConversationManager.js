@@ -8,7 +8,7 @@ import {
   STORAGE_KEY_ACTIVE_CONV,
 } from './conversationCrud.js';
 
-export function useConversationManager(showToast, selectedModel) {
+export function useConversationManager(showToast, selectedModel, isAuthenticated = true, responseConfig = null) {
   const [conversations, setConversations] = useState([]);
   const [activeId, setActiveId] = useState(() => localStorage.getItem(STORAGE_KEY_ACTIVE_CONV) || null);
   const [messages, setMessages] = useState([]);
@@ -23,10 +23,11 @@ export function useConversationManager(showToast, selectedModel) {
 
   // Check backend health
   useEffect(() => {
+    if (!isAuthenticated) return;
     apiFetch('/api/health')
       .then((d) => setBackendStatus(d.status === 'ok' ? 'online' : 'offline'))
       .catch(() => setBackendStatus('offline'));
-  }, []);
+  }, [isAuthenticated]);
 
   // Fetch all conversations for user
   const fetchConversations = useCallback(async () => {
@@ -41,7 +42,7 @@ export function useConversationManager(showToast, selectedModel) {
   }, []);
 
   // Load messages for a given conversation
-  const loadConversationMessages = useCallback(async (convId) => {
+  const loadConversationMessages = useCallback(async (convId, { silent = false } = {}) => {
     if (!convId) {
       setMessages([]);
       return;
@@ -54,28 +55,42 @@ export function useConversationManager(showToast, selectedModel) {
       localStorage.setItem(STORAGE_KEY_ACTIVE_CONV, convId);
     } catch (err) {
       console.error(`Failed to load conversation ${convId}:`, err);
-      showToast?.('Error', 'Failed to load conversation messages.');
+      if (!silent) showToast?.('Error', 'Failed to load conversation messages.');
     } finally {
       setIsLoadingMessages(false);
     }
   }, [showToast]);
 
-  // Initial load
+  // Initial load: restore active conversation immediately in parallel with conversation list
   useEffect(() => {
+    if (!isAuthenticated) {
+      setConversations([]);
+      setMessages([]);
+      return;
+    }
+    const stored = localStorage.getItem(STORAGE_KEY_ACTIVE_CONV);
+    if (stored) {
+      activeIdRef.current = stored;
+      loadConversationMessages(stored, { silent: true });
+    }
+
     fetchConversations().then((list) => {
       if (list.length > 0) {
-        const stored = localStorage.getItem(STORAGE_KEY_ACTIVE_CONV);
         const match = list.find((c) => c.id === stored);
         const targetId = match ? match.id : list[0].id;
+        activeIdRef.current = targetId;
         setActiveId(targetId);
-        loadConversationMessages(targetId);
+        if (!stored || targetId !== stored) {
+          loadConversationMessages(targetId);
+        }
       } else {
+        activeIdRef.current = null;
         setActiveId(null);
         setMessages([]);
         localStorage.removeItem(STORAGE_KEY_ACTIVE_CONV);
       }
     });
-  }, [fetchConversations, loadConversationMessages]);
+  }, [isAuthenticated, fetchConversations, loadConversationMessages]);
 
   // Conversation CRUD actions
   const {
@@ -94,7 +109,7 @@ export function useConversationManager(showToast, selectedModel) {
   });
 
   // Send message with real-time SSE token and thinking streaming
-  const sendMessage = useCallback(async (text) => {
+  const sendMessage = useCallback(async (text, pendingAttachments = []) => {
     if (!text.trim() || isSending) return;
 
     let targetConvId = activeIdRef.current;
@@ -117,6 +132,8 @@ export function useConversationManager(showToast, selectedModel) {
       targetConvId,
       text,
       activeModel,
+      responseConfig,
+      pendingAttachments,
       setMessages,
       setIsSending,
       setActiveForgeState,
@@ -124,7 +141,7 @@ export function useConversationManager(showToast, selectedModel) {
       fetchConversations,
       activeIdRef,
     });
-  }, [createConversation, fetchConversations, isSending, showToast, selectedModel]);
+  }, [createConversation, fetchConversations, isSending, showToast, selectedModel, responseConfig]);
 
   return {
     conversations,

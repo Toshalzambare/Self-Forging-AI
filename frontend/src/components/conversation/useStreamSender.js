@@ -8,6 +8,8 @@ export async function executeStreamMessage({
   targetConvId,
   text,
   activeModel,
+  responseConfig,
+  pendingAttachments = [],
   setMessages,
   setIsSending,
   setActiveForgeState,
@@ -21,6 +23,7 @@ export async function executeStreamMessage({
     id: tempUserId,
     role: 'user',
     content: text.trim(),
+    attachments: pendingAttachments,
     created_at: new Date().toISOString(),
   };
 
@@ -55,6 +58,9 @@ export async function executeStreamMessage({
     body: JSON.stringify({
       message: text.trim(),
       model: activeModel,
+      attachment_ids: pendingAttachments.map((a) => a.id).filter(Boolean),
+      max_tokens: responseConfig?.max_tokens || undefined,
+      detail_level: responseConfig?.detail_level || undefined,
     }),
   }, {
     onThinking: (chunk) => {

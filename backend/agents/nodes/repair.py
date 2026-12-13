@@ -62,9 +62,12 @@ async def repair_node(state: AgentState) -> dict:
         )
 
     sys_prompt = SystemMessage(content="""
-You are the Repair Engineer. The previously forged Python tool failed its adversarial tests in the sandbox.
+You are the Repair Engineer. The previously forged Python tool failed its adversarial tests or Admission Gate security check.
 Your job is to read the code and the error trace, and output the fully corrected Python code.
-Ensure the `execute` function signature remains the same.
+Rules:
+1. Keep the `execute` function signature compatible with the tool schema.
+2. Allowed modules ONLY: math, re, collections, itertools, json, csv, zlib, struct, binascii, gzip, html, xml.sax.saxutils, base64, random, datetime, time, string, decimal, fractions, statistics, hashlib, copy, bisect, heapq, functools, typing, pydantic, urllib.parse, asyncio, dataclasses, enum, uuid, textwrap, and `from io import BytesIO, StringIO`.
+3. NEVER import bare `io`, `zipfile`, `os`, `sys`, `subprocess`, `pathlib`, `socket`, `tempfile`, `urllib.request`, or call `open()`, `eval()`, `exec()`. For XLSX/ZIP generation, pack OOXML bytes directly in memory using `zlib`, `struct`, `xml.sax.saxutils`, `base64`, and `BytesIO` (zero disk I/O).
 
 Return ONLY a valid JSON object with newlines escaped as \\n inside standard double quotes (never use triple quotes \"\"\" inside JSON) and EXACTLY this key:
 {
@@ -72,7 +75,13 @@ Return ONLY a valid JSON object with newlines escaped as \\n inside standard dou
 }
 """)
 
+    cap_goal = state.get("missing_capability", "")
+    expected_schema = state.get("generated_schema", {})
     user_content = f"Here is the broken code:\n\n{code}\n\nHere is the error trace from Pytest:\n\n{errors}\n"
+    if cap_goal:
+        user_content += f"\nRequired Capability Goal (do NOT simplify into a *args/**kwargs stub):\n{cap_goal}\n"
+    if expected_schema:
+        user_content += f"\nExpected JSON Schema:\n{expected_schema}\n"
     if repair_guidance:
         user_content += f"\n{repair_guidance}\n"
     user_content += "\nPlease fix the code."

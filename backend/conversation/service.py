@@ -11,6 +11,7 @@ from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from registry.models import Conversation, Message
+from registry.session_id import generate_user_conversation_id, is_valid_session_id, is_valid_uuid
 
 logger = logging.getLogger(__name__)
 
@@ -24,9 +25,10 @@ class ConversationService:
         user_id: str,
         title: str = "New Conversation",
     ) -> Conversation:
-        """Create a new conversation belonging to the specified user."""
+        """Create a new conversation with a short, user-associated session ID."""
+        conv_id = await generate_user_conversation_id(db, user_id)
         conversation = Conversation(
-            id=str(uuid.uuid4()),
+            id=conv_id,
             user_id=user_id,
             title=title.strip() if title else "New Conversation",
             is_pinned=False,
@@ -40,11 +42,7 @@ class ConversationService:
     @staticmethod
     def _is_valid_uuid(val: Any) -> bool:
         """Check if a value is a valid UUID string to prevent asyncpg DataError."""
-        try:
-            uuid.UUID(str(val))
-            return True
-        except (ValueError, AttributeError, TypeError):
-            return False
+        return is_valid_uuid(val)
 
     @staticmethod
     async def get_conversation(
@@ -53,7 +51,7 @@ class ConversationService:
         user_id: str,
     ) -> Optional[Conversation]:
         """Fetch a conversation and its messages, enforcing tenant isolation."""
-        if not ConversationService._is_valid_uuid(conversation_id) or not ConversationService._is_valid_uuid(user_id):
+        if not is_valid_session_id(conversation_id) or not is_valid_uuid(user_id):
             return None
 
         stmt = (
@@ -125,7 +123,7 @@ class ConversationService:
         is_pinned: Optional[bool] = None,
     ) -> Optional[Conversation]:
         """Update conversation title or pinned status."""
-        if not ConversationService._is_valid_uuid(conversation_id) or not ConversationService._is_valid_uuid(user_id):
+        if not is_valid_session_id(conversation_id) or not is_valid_uuid(user_id):
             return None
 
         stmt = select(Conversation).where(
@@ -153,7 +151,7 @@ class ConversationService:
         user_id: str,
     ) -> bool:
         """Delete a conversation and all its cascaded messages."""
-        if not ConversationService._is_valid_uuid(conversation_id) or not ConversationService._is_valid_uuid(user_id):
+        if not is_valid_session_id(conversation_id) or not is_valid_uuid(user_id):
             return False
 
         stmt = select(Conversation).where(
@@ -168,14 +166,18 @@ class ConversationService:
         # CodeRabbit Finding 20: Collect and cleanup S3 objects for deleted attachments
         import asyncio
         from config import config
-        from registry.models import ConversationAttachment
+        from registry.models import ConversationAttachment, GeneratedFile
         from storage.service import delete_file
 
         stmt_att = select(ConversationAttachment.s3_key).where(
             ConversationAttachment.conversation_id == conversation_id
         )
         res_att = await db.execute(stmt_att)
-        s3_keys = [r[0] for r in res_att.fetchall() if r[0]]
+        stmt_gf = select(GeneratedFile.s3_key).where(
+            GeneratedFile.conversation_id == conversation_id
+        )
+        res_gf = await db.execute(stmt_gf)
+        s3_keys = [r[0] for r in (res_att.fetchall() + res_gf.fetchall()) if r[0]]
 
         await db.delete(conversation)
         await db.commit()

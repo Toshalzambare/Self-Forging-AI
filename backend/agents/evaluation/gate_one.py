@@ -53,10 +53,25 @@ def evaluate_effectiveness(
         logger.info(msg)
         return False, 0.35, msg
 
-    # Calculate parameter coverage ratio
+    # Calculate parameter coverage ratio (required params full weight; optional/default params compatible)
     if properties:
-        matched = sum(1 for p in properties if p in args)
-        param_score = (matched + 1.0) / (len(properties) + 1.0)
+        has_req = isinstance(schema.get("required"), list) or isinstance(params.get("required"), list)
+        req_set = set(required_params)
+        matched_w = 0.0
+        total_w = 0.0
+        all_optional = True
+        for p, meta in properties.items():
+            is_opt = (has_req and p not in req_set) or (isinstance(meta, dict) and "default" in meta)
+            if not is_opt:
+                all_optional = False
+            w = 0.25 if is_opt else 1.0
+            total_w += w
+            if p in args:
+                matched_w += w
+        if all_optional and matched_w == 0.0:
+            param_score = 0.85
+        else:
+            param_score = min(1.0, (matched_w + 1.0) / (total_w + 1.0))
     else:
         # Zero-parameter tool
         param_score = 0.90

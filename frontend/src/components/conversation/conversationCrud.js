@@ -49,13 +49,15 @@ export function useConversationCrud({
   showToast,
 }) {
   const selectConversation = useCallback((id) => {
+    activeIdRef.current = id;
     setActiveId(id);
     loadConversationMessages(id);
-  }, [loadConversationMessages, setActiveId]);
+  }, [activeIdRef, loadConversationMessages, setActiveId]);
 
   const createConversation = useCallback(async (title = 'New Conversation') => {
     try {
       const newConv = await createConversationApi(title);
+      activeIdRef.current = newConv.id;
       setConversations((prev) => [newConv, ...prev]);
       setActiveId(newConv.id);
       setMessages([]);
@@ -65,7 +67,7 @@ export function useConversationCrud({
       showToast?.('Error', 'Failed to create new conversation.');
       throw err;
     }
-  }, [setConversations, setActiveId, setMessages, showToast]);
+  }, [activeIdRef, setConversations, setActiveId, setMessages, showToast]);
 
   const renameConversation = useCallback(async (id, newTitle) => {
     if (!newTitle.trim()) return;
@@ -98,9 +100,11 @@ export function useConversationCrud({
         const remaining = prev.filter((c) => c.id !== id);
         if (activeIdRef.current === id) {
           if (remaining.length > 0) {
+            activeIdRef.current = remaining[0].id;
             setActiveId(remaining[0].id);
             loadConversationMessages(remaining[0].id);
           } else {
+            activeIdRef.current = null;
             setActiveId(null);
             setMessages([]);
             localStorage.removeItem(STORAGE_KEY_ACTIVE_CONV);

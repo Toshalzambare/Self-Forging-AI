@@ -47,6 +47,17 @@ class Config:
     OLLAMA_API_KEY: str = os.getenv("OLLAMA_API_KEY", "ollama")
     OLLAMA_MODEL: str = os.getenv("OLLAMA_MODEL", "qwen2.5-coder:7b")
     OLLAMA_TIMEOUT: int = _safe_int("OLLAMA_TIMEOUT", 120)
+    OLLAMA_NUM_CTX: int = _safe_int("OLLAMA_NUM_CTX", 8192)
+
+    # Dynamic Reply Length & Depth Configuration
+    LLM_TOKENS_LOW: int = _safe_int("LLM_TOKENS_LOW", 1024)
+    LLM_TOKENS_MID: int = _safe_int("LLM_TOKENS_MID", 3072)
+    LLM_TOKENS_HIGH: int = _safe_int("LLM_TOKENS_HIGH", 8192)
+    LLM_MIN_TOKENS_LIMIT: int = _safe_int("LLM_MIN_TOKENS_LIMIT", 256)
+    LLM_MAX_TOKENS_LIMIT: int = _safe_int("LLM_MAX_TOKENS_LIMIT", 16384)
+    LLM_FORGE_MAX_TOKENS: int = _safe_int("LLM_FORGE_MAX_TOKENS", 6144)
+    _raw_detail: str = os.getenv("LLM_DEFAULT_DETAIL_LEVEL", "mid").strip().lower()
+    LLM_DEFAULT_DETAIL_LEVEL: str = _raw_detail if _raw_detail in ("low", "mid", "high") else "mid"
 
     def active_llm_base_url(self) -> str:
         return self.OLLAMA_BASE_URL if self.USE_LOCAL_OLLAMA else self.OMNIROUTE_BASE_URL
@@ -99,6 +110,9 @@ class Config:
     MINIO_BUCKET_TOOLS: str = os.getenv("MINIO_BUCKET_TOOLS", "tool-archives")
     MINIO_BUCKET_DOCS: str = os.getenv("MINIO_BUCKET_DOCS", "user-documents")
     MINIO_USE_SSL: bool = os.getenv("MINIO_USE_SSL", "false").lower() == "true"
+    TEMP_DOWNLOAD_PREFIX: str = os.getenv("TEMP_DOWNLOAD_PREFIX", "temp_down/")
+    TEMP_DOWNLOAD_TTL_HOURS: int = _safe_int("TEMP_DOWNLOAD_TTL_HOURS", 24)
+    TEMP_DOWNLOAD_CLEANUP_INTERVAL_HOURS: int = _safe_int("TEMP_DOWNLOAD_CLEANUP_INTERVAL_HOURS", 3)
 
     # SQLite Local Registry Fallback (Development)
     REGISTRY_DB_PATH: str = os.getenv("REGISTRY_DB_PATH", "./data/registry.db")

@@ -1,3 +1,4 @@
+import ast
 import asyncio
 from langgraph.graph import StateGraph, END
 from agents.state import AgentState
@@ -14,6 +15,27 @@ from sandbox.profiler import check_security
 from sandbox.executor import execute_in_sandbox, INFRASTRUCTURE_ERROR_MARKERS
 from observability import emit_agent_event, AgentLifecycleEvent
 
+def _detect_noop_stub(code: str, schema: dict, capability: str) -> str | None:
+    """Reject degenerate *args/**kwargs echo stubs before test execution or registration."""
+    if not capability or not code or (isinstance(schema, dict) and schema.get("properties")):
+        return None
+    if len(code.splitlines()) > 10:
+        return None
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return None
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "execute":
+            has_named = bool(node.args.args or node.args.posonlyargs or node.args.kwonlyargs)
+            if not has_named and (node.args.vararg or node.args.kwarg):
+                return (
+                    "Degenerate *args/**kwargs pass-through stub detected. "
+                    "Implement explicit named parameters in execute(...) matching the requested capability."
+                )
+    return None
+
+
 async def verify_node(state: AgentState) -> dict:
     """Runs the tests against the generated code in a Docker Sandbox."""
     code = state.get("generated_code", "")
@@ -23,6 +45,9 @@ async def verify_node(state: AgentState) -> dict:
     
     # 1. Admission Gate: Semantic Profiling of code and test suite
     violations = check_security(code)
+    stub_err = _detect_noop_stub(code, state.get("generated_schema", {}), state.get("missing_capability", ""))
+    if stub_err:
+        violations.append(stub_err)
     code_violations = list(violations)
     test_violations = []
     if tests and tests.strip():

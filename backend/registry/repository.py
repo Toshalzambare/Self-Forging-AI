@@ -393,8 +393,11 @@ class RegistryRepository:
         user_id: str,
         title: str = "New Conversation",
     ) -> Conversation:
+        from registry.session_id import generate_user_conversation_id
+
+        conv_id = await generate_user_conversation_id(db, user_id)
         conv = Conversation(
-            id=str(uuid.uuid4()),
+            id=conv_id,
             user_id=user_id,
             title=title.strip() if title else "New Conversation",
             is_pinned=False,

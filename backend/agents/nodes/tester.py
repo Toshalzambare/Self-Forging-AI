@@ -103,7 +103,7 @@ Rules:
 1. Test realistic cases plus valid edge/boundary cases (e.g. empty lists, zero values, extreme numbers). Never assert mathematically wrong outcomes (e.g. check signs carefully: negative/negative is positive!). When testing error-handling behavior on invalid input without explicit exception specification, allow `(ValueError, ZeroDivisionError, TypeError)` or assert the returned schema rather than forcing one rigid exception class.
 2. Output valid Python containing standard `pytest` functions (e.g. `def test_xyz():`).
 3. Assume the code you are testing is in a module called `generated_tool` and import its `execute` function: `from generated_tool import execute`.
-4. Import ONLY `pytest`, `generated_tool`, and safe computational modules (math, re, json, collections, itertools, datetime, decimal, statistics). NEVER import os, sys, signal, threading, subprocess, socket, unittest, or any I/O module.
+4. Import ONLY `pytest`, `generated_tool`, and safe computational modules (math, re, json, csv, zlib, struct, binascii, base64, collections, itertools, datetime, decimal, statistics, or `from io import BytesIO, StringIO`). NEVER import bare `io`, os, sys, signal, threading, subprocess, socket, unittest, or any file/network I/O module.
 5. Format output as valid JSON with newlines escaped as \\n inside a single double-quoted string. NEVER use triple quotes (\"\"\") inside JSON.
 
 Return ONLY a valid JSON object with EXACTLY this key:

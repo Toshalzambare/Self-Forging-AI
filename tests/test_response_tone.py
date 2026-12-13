@@ -95,3 +95,59 @@ async def test_runtime_exec_token_streaming_callback():
     assert "".join(collected_tokens) == "The result is 42."
     ai_msg = output["messages"][0]
     assert ai_msg.content == "The result is 42."
+
+
+@pytest.mark.asyncio
+async def test_response_depth_prompt_adapts_by_level():
+    """Verify HIGH and LOW detail instructions propagate dynamically into grounded reply prompts."""
+    from agents.nodes.reply_streamer import stream_grounded_reply
+
+    captured_prompts = []
+
+    async def fake_ainvoke(msgs):
+        captured_prompts.append(msgs[0].content)
+        return AIMessage(content="Grounded reply")
+
+    mock_llm = AsyncMock()
+    mock_llm.ainvoke = fake_ainvoke
+
+    await stream_grounded_reply(mock_llm, "task", "tool_x", {}, {"ok": True}, detail_level="low", max_tokens=1024)
+    await stream_grounded_reply(mock_llm, "task", "tool_x", {}, {"ok": True}, detail_level="high", max_tokens=8192)
+
+    assert "LOW (Concise)" in captured_prompts[0]
+    assert "HIGH (In-Depth Comprehensive)" in captured_prompts[1]
+    assert "8192 tokens" in captured_prompts[1]
+
+
+@pytest.mark.asyncio
+async def test_identity_prompt_grounds_platform_and_attachment_citations():
+    """Verify agent replies receive Self-Forging AI identity & strict relevant-only attachment rules."""
+    from agents.nodes.reply_streamer import stream_direct_answer
+
+    captured = []
+
+    async def fake_ainvoke(msgs):
+        captured.append((msgs[0].content, msgs[1].content))
+        return AIMessage(content="I am Self-Forging AI.")
+
+    mock_llm = AsyncMock()
+    mock_llm.ainvoke = fake_ainvoke
+
+    await stream_direct_answer(
+        active_llm=mock_llm,
+        task="who are you",
+        context_text="=== ATTACHED FILE: random_data.xlsx ===\nName\tFee",
+        attachments=[{"filename": "random_data.xlsx"}],
+        detail_level="mid",
+        max_tokens=3072,
+        model_name="gemini-4-hydrogen",
+    )
+
+    sys_msg, user_msg = captured[0]
+    assert "Self-Forging AI" in sys_msg
+    assert "NEVER introduce yourself as 'Gemini'" in sys_msg
+    assert "gemini-4-hydrogen" in sys_msg
+    assert "Hybrid Tool Search" in sys_msg
+    assert "Docker sandbox" in sys_msg
+    assert "ONLY cite an uploaded file" in sys_msg
+    assert "use ONLY what is relevant to User Request" in user_msg

@@ -238,3 +238,126 @@ def test_is_safe_url_ssrf_protection():
     # Valid public domain
     assert is_safe_url("https://docs.python.org/3/") is True
 
+
+def test_parse_rss_items_bing_unwrap_and_dedup():
+    """Verify universal RSS parser extracts titles, decodes Bing wrapper URLs, strips HTML, and filters generic titles."""
+    from agents.research.internet_research_client import parse_rss_items, is_technical_query
+
+    assert is_technical_query("latest news about India") is False
+    assert is_technical_query("python fastapi json validation error") is True
+
+    rss_xml = """<?xml version="1.0" encoding="utf-8"?>
+    <rss version="2.0"><channel>
+        <item>
+            <title>Latest News</title>
+            <link>https://example.com/latest</link>
+            <description>Generic hub</description>
+        </item>
+        <item>
+            <title>India-Canada sign trade framework - The Hindu</title>
+            <link>http://www.bing.com/news/apiclick.aspx?ref=FexRss&amp;url=https%3a%2f%2fwww.thehindu.com%2fnews%2ftrade-deal</link>
+            <description>&lt;p&gt;Both nations announced expanded bilateral tariff reductions across technology and clean energy sectors.&lt;/p&gt;</description>
+            <pubDate>Sun, 13 Dec 2026 12:00:00 GMT</pubDate>
+            <source>The Hindu</source>
+        </item>
+    </channel></rss>"""
+    items = parse_rss_items(rss_xml, "Bing News")
+    assert len(items) == 1
+    assert items[0]["title"] == "India-Canada sign trade framework"
+    assert items[0]["source"] == "The Hindu"
+    assert items[0]["url"] == "https://www.thehindu.com/news/trade-deal"
+    assert "expanded bilateral tariff reductions" in items[0]["summary"]
+
+
+def test_web_intent_detection_and_article_hydration():
+    """Verify live web search intent detection across general & news topics and deterministic hydration."""
+    from agents.research.query_research import (
+        needs_live_web_search,
+        parse_web_query_intent,
+        hydrate_web_articles_in_args,
+    )
+
+    news_prompt = "go though internet and search me the latest news about india and give me top 10 nes with proper deatils in an word file"
+    general_prompt = "search online for top 10 startups in India 2026 with valuations"
+    assert needs_live_web_search(news_prompt) is True
+    assert needs_live_web_search(general_prompt) is True
+    assert needs_live_web_search("calculate fibonacci sequence up to 20") is False
+
+    clean_q, mode, count = parse_web_query_intent(news_prompt)
+    assert mode == "news"
+    assert count == 10
+    assert "india" in clean_q.lower()
+
+    gen_q, gen_mode, gen_count = parse_web_query_intent(general_prompt)
+    assert gen_mode == "web"
+    assert gen_count == 10
+    assert "startups" in gen_q.lower()
+
+    schema = {
+        "type": "object",
+        "properties": {
+            "query": {"type": "string"},
+            "top_n": {"type": "integer"},
+            "articles": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {"title": {"type": "string"}, "summary": {"type": "string"}, "url": {"type": "string"}},
+                },
+            },
+        },
+    }
+    web_items = [
+        {"title": f"Real Headline {i}", "summary": f"Real summary {i}", "source": "The Hindu", "published_at": "2026-12-13", "url": f"https://thehindu.com/{i}"}
+        for i in range(1, 11)
+    ]
+    # Should replace empty/missing or dummy placeholder lists with live web_items
+    args_empty = {"query": "India", "top_n": 10}
+    hydrated = hydrate_web_articles_in_args(args_empty, schema, web_items)
+    assert len(hydrated["articles"]) == 10
+    assert hydrated["articles"][0]["url"] == "https://thehindu.com/1"
+
+    args_dummy = {
+        "query": "India",
+        "top_n": 5,
+        "articles": [{"title": "India News Update #1", "source": "In-Memory News Feed", "url": "https://example.com/news/1"}],
+    }
+    hydrated_dummy = hydrate_web_articles_in_args(args_dummy, schema, web_items)
+    assert len(hydrated_dummy["articles"]) == 5
+    assert hydrated_dummy["articles"][0]["source"] == "The Hindu"
+
+
+@pytest.mark.asyncio
+async def test_core_node_injects_live_web_context_into_forge_state():
+    """Verify core_node fetches live web results when prompt needs internet and propagates web_results to forge."""
+    from agents.nodes.core import core_node
+    from langchain_core.messages import HumanMessage
+
+    original_provider = config.SEARCH_PROVIDER
+    try:
+        config.SEARCH_PROVIDER = "mock"
+        mock_llm_response = AIMessage(
+            content='{"is_tool_needed": true, "missing_capability_description": "News docx generator", "response_to_user": "Forging tool"}'
+        )
+        mock_llm = MagicMock()
+        mock_llm.ainvoke = AsyncMock(return_value=mock_llm_response)
+
+        state = {
+            "messages": [HumanMessage(content="go through internet and search latest news about India top 5 in word file")],
+            "task": "go through internet and search latest news about India top 5 in word file",
+            "user_id": "",
+            "session_id": "test-web-ctx",
+            "document_context": "",
+        }
+        with patch("agents.nodes.core.llm", mock_llm):
+            out = await core_node(state)
+
+        assert out.get("missing_capability") == "News docx generator"
+        assert "Live Internet Search Results" in (out.get("document_context") or "")
+        assert len(out.get("web_results") or []) == 5
+        human_prompt_sent = mock_llm.ainvoke.call_args[0][0][1].content
+        assert "Mock Documentation:" in human_prompt_sent
+    finally:
+        config.SEARCH_PROVIDER = original_provider
+
+

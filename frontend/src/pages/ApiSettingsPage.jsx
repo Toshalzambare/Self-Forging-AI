@@ -4,8 +4,9 @@ import { ProviderConfigCard } from '../components/settings/ProviderConfigCard.js
 import { SandboxConfigCard } from '../components/settings/SandboxConfigCard.jsx';
 import { McpConfigCard } from '../components/settings/McpConfigCard.jsx';
 import { ProfileConfigCard } from '../components/settings/ProfileConfigCard.jsx';
+import { ResponseLengthCard } from '../components/settings/ResponseLengthCard.jsx';
 
-const ApiSettingsPage = ({ showToast, user }) => {
+const ApiSettingsPage = ({ showToast, user, responseConfig, onUpdateResponseConfig }) => {
   const [activeTab, setActiveTab] = useState('providers');
   const [autonomyLevel, setAutonomyLevel] = useState('autonomous');
   const [providers, setProviders] = useState([]);
@@ -23,6 +24,12 @@ const ApiSettingsPage = ({ showToast, user }) => {
 
   const navItems = [
     { id: 'providers', label: 'Model Providers', icon: 'smart_toy', badge: `${providers.length} Live` },
+    {
+      id: 'response',
+      label: 'Response Length',
+      icon: 'subject',
+      badge: `${(responseConfig?.detail_level || 'mid').toUpperCase()} · ${responseConfig?.max_tokens || 3072}`,
+    },
     { id: 'sandbox', label: 'Execution Sandbox', icon: 'deployed_code', badge: 'Docker' },
     { id: 'endpoints', label: 'Custom Endpoints & MCP', icon: 'hub', badge: `${mcpServers.length} Active` },
     { id: 'autonomy', label: 'Autonomy & Guardrails', icon: 'shield_person', badge: 'Active' },
@@ -110,6 +117,14 @@ const ApiSettingsPage = ({ showToast, user }) => {
 
           {activeTab === 'sandbox' && (
             <SandboxConfigCard showToast={showToast} />
+          )}
+
+          {activeTab === 'response' && (
+            <ResponseLengthCard
+              responseConfig={responseConfig}
+              onUpdateResponseConfig={onUpdateResponseConfig}
+              showToast={showToast}
+            />
           )}
 
           {activeTab === 'endpoints' && (

@@ -3,6 +3,7 @@ import { Routes, Route, Navigate } from 'react-router-dom';
 
 import { APP_NAME, DEFAULT_MODEL, apiFetch } from './config.js';
 import { getStoredUser, authLogout } from './utils/api.js';
+import { useConversationManager } from './components/conversation/useConversationManager.js';
 import Toast from './components/Toast.jsx';
 import Header from './components/Header.jsx';
 import LoginPage from './pages/LoginPage.jsx';
@@ -13,6 +14,7 @@ import ApiSettingsPage from './pages/ApiSettingsPage.jsx';
 import CodeModal from './components/CodeModal.jsx';
 import ModelModal from './components/ModelModal.jsx';
 import ActivityDrawer from './components/ActivityDrawer.jsx';
+import { useResponseConfig } from './components/settings/useResponseConfig.js';
 
 const LEGACY_PLACEHOLDERS = new Set(['', 'auto', 'default', 'omniroute', 'omniroute auto']);
 
@@ -109,6 +111,10 @@ const App = () => {
     setTimeout(() => setToast(prev => ({ ...prev, visible: false })), 3000);
   }, []);
 
+  // Lift conversation & response config to App root so SSE & settings stay synced across routes
+  const { responseConfig, updateResponseConfig } = useResponseConfig(Boolean(user));
+  const conversationManager = useConversationManager(showToast, selectedModel, Boolean(user), responseConfig);
+
   const handleLogin = (userData) => {
     setUser(userData);
   };
@@ -161,6 +167,9 @@ const App = () => {
           element={
             <ConversationPage
               selectedModel={selectedModel}
+              conversationManager={conversationManager}
+              responseConfig={responseConfig}
+              onUpdateResponseConfig={updateResponseConfig}
               onOpenModelModal={() => setModelModalOpen(true)}
               onToggleLogsDrawer={() => setLogsDrawerOpen(!logsDrawerOpen)}
               showToast={showToast}
@@ -173,7 +182,14 @@ const App = () => {
         />
         <Route
           path="/api-settings"
-          element={<ApiSettingsPage user={user} showToast={showToast} />}
+          element={
+            <ApiSettingsPage
+              user={user}
+              showToast={showToast}
+              responseConfig={responseConfig}
+              onUpdateResponseConfig={updateResponseConfig}
+            />
+          }
         />
         <Route
           path="/activity-logs"

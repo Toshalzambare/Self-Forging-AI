@@ -166,3 +166,55 @@ async def test_settings_mcp_servers_crud_and_test_ping():
         # Delete MCP Server
         del_res = await ac.delete(f"/api/settings/mcp_servers/{server_id}", headers=headers)
         assert del_res.status_code == 204
+
+
+@pytest.mark.asyncio
+async def test_settings_llm_response_presets_and_custom_tokens():
+    """Verify GET/PATCH /api/settings/llm dynamically resolves Low/Mid/High presets & custom token limits."""
+    from settings.response_config_router import resolve_user_response_settings
+
+    user, token = await _create_settings_user("llm_depth")
+    headers = {"Authorization": f"Bearer {token}"}
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        # Unauthenticated
+        assert (await ac.get("/api/settings/llm")).status_code == 401
+
+        # Default presets
+        res = await ac.get("/api/settings/llm", headers=headers)
+        assert res.status_code == 200
+        body = res.json()
+        assert body["presets"]["low"] == config.LLM_TOKENS_LOW
+        assert body["presets"]["mid"] == config.LLM_TOKENS_MID
+        assert body["presets"]["high"] == config.LLM_TOKENS_HIGH
+        assert "limits" in body and "descriptions" in body
+
+        # Switch to HIGH preset
+        r_high = await ac.patch("/api/settings/llm", headers=headers, json={"detail_level": "high"})
+        assert r_high.status_code == 200
+        assert r_high.json()["detail_level"] == "high"
+        assert r_high.json()["max_tokens"] == config.LLM_TOKENS_HIGH
+        assert r_high.json()["effective_detail_tier"] == "high"
+
+        # Switch to LOW preset
+        r_low = await ac.patch("/api/settings/llm", headers=headers, json={"detail_level": "low"})
+        assert r_low.status_code == 200
+        assert r_low.json()["max_tokens"] == config.LLM_TOKENS_LOW
+
+        # Manual custom token budget
+        r_custom = await ac.patch("/api/settings/llm", headers=headers, json={"detail_level": "custom", "max_tokens": 5500})
+        assert r_custom.status_code == 200
+        assert r_custom.json()["detail_level"] == "custom"
+        assert r_custom.json()["max_tokens"] == 5500
+        lvl, toks, tier = resolve_user_response_settings(str(user.id))
+        assert (lvl, toks) == ("custom", 5500)
+        assert tier in ("mid", "high")
+
+        # Per-request override takes precedence dynamically
+        ov_lvl, ov_toks, ov_tier = resolve_user_response_settings(str(user.id), override_max_tokens=8192)
+        assert ov_toks == 8192
+        assert ov_tier == "high"
+
+        # Out-of-bounds custom token rejected
+        bad = await ac.patch("/api/settings/llm", headers=headers, json={"detail_level": "custom", "max_tokens": 999999})
+        assert bad.status_code == 422

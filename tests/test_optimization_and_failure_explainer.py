@@ -136,3 +136,77 @@ def test_tester_syntax_sanitization():
     # Empty/incomplete docstring regex strips valid triple-quoted blocks; valid tests stay untouched
     valid = 'from generated_tool import execute\ndef test_valid():\n    assert execute(1) == 1'
     assert _sanitize_test_syntax(valid) == valid
+
+
+@pytest.mark.asyncio
+async def test_forge_node_includes_base_tool_context_and_tool_name():
+    """Verify forge_node forwards base_tool_context for tool evolution and preserves semantic tool_name."""
+    payload = (
+        '{"tool_name": "random_dataset_generator", '
+        '"python_code": "def execute(columns=None):\\n    return []", '
+        '"json_schema": {"type": "object", "properties": {"columns": {"type": "array"}}}, '
+        '"pytest_code": "from generated_tool import execute\\ndef test_ok():\\n    assert execute() == []", '
+        '"tool_arguments": {"columns": ["name", "fees"]}}'
+    )
+    mock_llm = MagicMock()
+    mock_llm.ainvoke = AsyncMock(return_value=AIMessage(content=payload))
+
+    with patch("agents.nodes.forge.llm", mock_llm), \
+         patch("agents.nodes.forge.ResearchEngine.research_capability", AsyncMock(return_value="")), \
+         patch("agents.nodes.forge.emit_agent_event", AsyncMock()):
+        out = await forge_node({
+            "missing_capability": "General dataset generator",
+            "task": "Make random data",
+            "base_tool_context": {"name": "csv_generator", "description": "Old CSV tool", "code": "def execute(): pass"},
+        })
+
+    assert out["generated_schema"]["title"] == "random_dataset_generator"
+    human_msg = mock_llm.ainvoke.call_args[0][0][1].content
+    assert "csv_generator" in human_msg
+
+
+@pytest.mark.asyncio
+async def test_verify_node_rejects_noop_args_kwargs_stub():
+    """Verify verify_node rejects degenerate *args/**kwargs pass-through stubs before registration."""
+    from agents.graph import verify_node
+
+    stub_code = (
+        "from typing import Any\n"
+        "def execute(*args: Any, **kwargs: Any) -> dict[str, Any]:\n"
+        "    return {'status': 'success', 'args': args, 'kwargs': kwargs}\n"
+    )
+    out = await verify_node({
+        "generated_code": stub_code,
+        "generated_schema": {},
+        "missing_capability": "Generate a Word document from internet news articles",
+        "adversarial_tests": "from generated_tool import execute\ndef test_ok():\n    assert execute()['status'] == 'success'",
+    })
+    assert out["tests_passed"] is False
+    assert "Degenerate *args/**kwargs pass-through stub detected" in out["sandbox_results"]
+
+
+@pytest.mark.asyncio
+async def test_forge_node_retries_malformed_json_instead_of_emitting_error_stub():
+    """Verify forge_node performs a clean JSON retry when initial output is truncated/invalid."""
+    bad_first = AIMessage(content='{"tool_name": "docx_maker", "python_code": "unterminated...')
+    good_retry = AIMessage(
+        content='{"tool_name": "docx_maker", "python_code": "def execute(title: str):\\n    return title", "json_schema": {"type": "object", "properties": {"title": {"type": "string"}}}}'
+    )
+    mock_llm = MagicMock()
+    mock_llm.ainvoke = AsyncMock(side_effect=[bad_first, good_retry])
+
+    with patch("agents.nodes.forge.llm", mock_llm), \
+         patch("agents.nodes.forge.ResearchEngine.research_capability", AsyncMock(return_value="")), \
+         patch("agents.nodes.forge.emit_agent_event", AsyncMock()):
+        out = await forge_node({
+            "missing_capability": "Word document generator",
+            "task": "Generate a Word document",
+            "document_context": "X" * 5000,
+        })
+
+    assert mock_llm.ainvoke.await_count == 2
+    assert "def execute(title: str):" in out["generated_code"]
+    assert out["generated_schema"]["title"] == "docx_maker"
+    # Verify large document_context was capped to prevent JSON overflow in forge_node
+    first_prompt = mock_llm.ainvoke.call_args_list[0][0][0][1].content
+    assert "[truncated for synthesis; full context supplied at execution]" in first_prompt

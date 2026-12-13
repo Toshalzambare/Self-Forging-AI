@@ -21,9 +21,12 @@ from registry.sfatool import export_sfatool_payload, validate_sfatool_payload, v
 from auth import auth_router, get_current_user
 from auth.security import decode_access_token
 from storage import check_storage_connection
+from storage.temp_cleanup import start_temp_cleanup_loop, stop_temp_cleanup_loop
 from conversation import conversation_router, ConversationService, attachment_router, AttachmentService
+from conversation.generated_files_router import router as generated_files_router
 from observability import connection_manager, emit_agent_event, AgentLifecycleEvent
 from settings import settings_router, models_router, get_user_selected_model
+from settings.response_config_router import router as response_config_router
 
 app = FastAPI(
     title=config.APP_NAME,
@@ -43,8 +46,10 @@ app.add_middleware(
 app.include_router(auth_router)
 app.include_router(conversation_router)
 app.include_router(attachment_router)
+app.include_router(generated_files_router)
 app.include_router(settings_router)
 app.include_router(models_router)
+app.include_router(response_config_router)
 
 # Build the LangGraph once at startup
 graph = None
@@ -91,6 +96,15 @@ async def startup():
 
     graph = build_graph()
     print("LangGraph agent compiled and ready.")
+
+    import sys as _sys
+    if "pytest" not in _sys.modules:
+        start_temp_cleanup_loop()
+
+
+@app.on_event("shutdown")
+async def shutdown():
+    await stop_temp_cleanup_loop()
 
 
 # ============================================================
@@ -357,28 +371,30 @@ class ToolStatusUpdate(BaseModel):
 
 
 @app.get("/api/tools")
-async def list_tools(current_user: User = Depends(get_current_user)):
+async def list_tools(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_session),
+):
     """List all forged and registered tools with metrics for the authenticated user."""
-    async with get_db() as db:
-        tools = await RegistryRepository.list_tools(db, user_id=str(current_user.id))
-        tool_list = [
-            {
-                "id": str(t.id),
-                "name": t.name,
-                "description": t.description,
-                "code": t.code,
-                "schema": t.schema_json,
-                "tests_code": t.tests_code,
-                "status": t.status,
-                "reuse_count": t.reuse_count or 0,
-                "success_rate": round(float(t.success_rate or 0.0), 4),
-                "gate_score": round(float(t.gate_score or 0.0), 4),
-                "last_used_at": t.last_used_at.isoformat() if t.last_used_at else None,
-                "created_at": t.created_at.isoformat() if t.created_at else None,
-            }
-            for t in tools
-        ]
-        return {"tools": tool_list, "count": len(tool_list)}
+    tools = await RegistryRepository.list_tools(db, user_id=str(current_user.id))
+    tool_list = [
+        {
+            "id": str(t.id),
+            "name": t.name,
+            "description": t.description,
+            "code": t.code,
+            "schema": t.schema_json,
+            "tests_code": t.tests_code,
+            "status": t.status,
+            "reuse_count": t.reuse_count or 0,
+            "success_rate": round(float(t.success_rate or 0.0), 4),
+            "gate_score": round(float(t.gate_score or 0.0), 4),
+            "last_used_at": t.last_used_at.isoformat() if t.last_used_at else None,
+            "created_at": t.created_at.isoformat() if t.created_at else None,
+        }
+        for t in tools
+    ]
+    return {"tools": tool_list, "count": len(tool_list)}
 
 
 @app.patch("/api/tools/{tool_id}/status")
@@ -386,6 +402,7 @@ async def update_tool_status(
     tool_id: str,
     payload: ToolStatusUpdate,
     current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_session),
 ):
     """Toggle tool status (active, inactive, degraded, quarantined) for the authenticated user."""
     allowed_statuses = {"active", "inactive", "degraded", "quarantined"}
@@ -396,19 +413,18 @@ async def update_tool_status(
             detail=f"Invalid status '{payload.status}'. Must be one of: {', '.join(sorted(allowed_statuses))}",
         )
 
-    async with get_db() as db:
-        updated = await RegistryRepository.update_tool_status(
-            db, tool_id=tool_id, user_id=str(current_user.id), status=target_status
-        )
-        if not updated:
-            raise HTTPException(status_code=404, detail="Tool not found or permission denied")
-        tool_data = {
-            "id": str(updated.id),
-            "name": updated.name,
-            "code": updated.code,
-            "schema_json": updated.schema_json,
-            "status": updated.status,
-        }
+    updated = await RegistryRepository.update_tool_status(
+        db, tool_id=tool_id, user_id=str(current_user.id), status=target_status
+    )
+    if not updated:
+        raise HTTPException(status_code=404, detail="Tool not found or permission denied")
+    tool_data = {
+        "id": str(updated.id),
+        "name": updated.name,
+        "code": updated.code,
+        "schema_json": updated.schema_json,
+        "status": updated.status,
+    }
 
     # If deactivated, evict from dynamic in-memory MCP registry; if reactivated, re-register
     if target_status != "active":
@@ -434,14 +450,14 @@ async def update_tool_status(
 async def delete_tool(
     tool_id: str,
     current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_session),
 ):
     """Permanently delete a tool owned by the authenticated user."""
-    async with get_db() as db:
-        deleted = await RegistryRepository.delete_tool(
-            db, tool_id=tool_id, user_id=str(current_user.id)
-        )
-        if not deleted:
-            raise HTTPException(status_code=404, detail="Tool not found or permission denied")
+    deleted = await RegistryRepository.delete_tool(
+        db, tool_id=tool_id, user_id=str(current_user.id)
+    )
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Tool not found or permission denied")
 
     # Evict from dynamic in-memory MCP registry after successful DB transaction commit
     dynamic_mcp_registry.unregister_dynamic_tool(str(current_user.id), tool_id)
@@ -453,23 +469,23 @@ async def delete_tool(
 async def export_tool(
     tool_id: str,
     current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_session),
 ):
     """Export a registered tool as a portable .sfatool JSON package."""
-    async with get_db() as db:
-        tool = await RegistryRepository.get_tool(db, tool_id=tool_id)
-        if not tool or (tool.user_id and str(tool.user_id) != str(current_user.id)):
-            raise HTTPException(status_code=404, detail="Tool not found or permission denied")
+    tool = await RegistryRepository.get_tool(db, tool_id=tool_id)
+    if not tool or (tool.user_id and str(tool.user_id) != str(current_user.id)):
+        raise HTTPException(status_code=404, detail="Tool not found or permission denied")
 
-        payload = export_sfatool_payload(tool)
-        safe_name = re.sub(r'[^a-zA-Z0-9_\-]', '_', tool.name or "tool")
-        filename = f"{safe_name}.sfatool"
-        return JSONResponse(
-            content=payload,
-            headers={
-                "Content-Disposition": f'attachment; filename="{filename}"',
-                "Content-Type": "application/json",
-            },
-        )
+    payload = export_sfatool_payload(tool)
+    safe_name = re.sub(r'[^a-zA-Z0-9_\-]', '_', tool.name or "tool")
+    filename = f"{safe_name}.sfatool"
+    return JSONResponse(
+        content=payload,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Content-Type": "application/json",
+        },
+    )
 
 
 @app.post("/api/tools/import")
@@ -607,29 +623,29 @@ async def list_logs(
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
     current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_session),
 ):
     """List activity logs for the authenticated user with optional session and status filtering."""
-    async with get_db() as db:
-        logs = await RegistryRepository.list_logs(
-            db,
-            user_id=str(current_user.id),
-            session_id=session_id,
-            status=status,
-            limit=limit,
-            offset=offset,
-        )
-        log_list = [
-            {
-                "id": l.id,
-                "session_id": l.session_id,
-                "action": l.action,
-                "details": l.details,
-                "status": l.status,
-                "created_at": l.created_at.isoformat() if l.created_at else None,
-            }
-            for l in logs
-        ]
-        return {"logs": log_list}
+    logs = await RegistryRepository.list_logs(
+        db,
+        user_id=str(current_user.id),
+        session_id=session_id,
+        status=status,
+        limit=limit,
+        offset=offset,
+    )
+    log_list = [
+        {
+            "id": l.id,
+            "session_id": l.session_id,
+            "action": l.action,
+            "details": l.details,
+            "status": l.status,
+            "created_at": l.created_at.isoformat() if l.created_at else None,
+        }
+        for l in logs
+    ]
+    return {"logs": log_list}
 
 
 @app.websocket("/ws/logs/{user_id}")

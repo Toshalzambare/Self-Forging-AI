@@ -6,7 +6,15 @@ Extracts clean, readable text from PDFs, Markdown, Text, CSV, JSON, and source c
 import io
 import json
 import logging
-from typing import Optional
+from storage.office_extractors import (
+    extract_legacy_office_strings,
+    extract_text_from_docx,
+    extract_text_from_odf,
+    extract_text_from_pptx,
+    extract_text_from_rtf,
+    extract_text_from_xlsx,
+    extract_text_from_zip,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -46,33 +54,47 @@ def extract_text_from_pdf(content: bytes) -> str:
 
 def extract_text_from_document(filename: str, content: bytes, content_type: str = "") -> str:
     """
-    Main extraction dispatcher.
-    Supports PDF, plaintext, markdown, JSON, CSV, and code documents.
+    Main extraction dispatcher supporting PDF, Excel, Word, PowerPoint,
+    OpenDocument, RTF, ZIP, JSON, CSV/TSV, Markdown, HTML, code, and arbitrary files.
     """
     lower_name = (filename or "").lower()
     lower_type = (content_type or "").lower()
 
-    # 1. PDF
     if lower_name.endswith(".pdf") or "application/pdf" in lower_type:
-        return extract_text_from_pdf(content)
-
-    # 2. Text / Code / Data formats
-    try:
-        # Try UTF-8 decode
-        text = content.decode("utf-8")
-    except UnicodeDecodeError:
+        text = extract_text_from_pdf(content)
+    elif lower_name.endswith((".xlsx", ".xlsm")) or "spreadsheetml.sheet" in lower_type:
+        text = extract_text_from_xlsx(content)
+    elif lower_name.endswith((".docx", ".docm")) or "wordprocessingml.document" in lower_type:
+        text = extract_text_from_docx(content)
+    elif lower_name.endswith((".pptx", ".pptm")) or "presentationml.presentation" in lower_type:
+        text = extract_text_from_pptx(content)
+    elif lower_name.endswith((".odt", ".ods", ".odp")):
+        text = extract_text_from_odf(content)
+    elif lower_name.endswith(".rtf") or "rtf" in lower_type:
+        text = extract_text_from_rtf(content)
+    elif lower_name.endswith((".doc", ".xls", ".ppt")):
+        text = extract_legacy_office_strings(content, filename)
+    elif lower_name.endswith(".zip") or "zip" in lower_type:
+        text = extract_text_from_zip(content)
+    elif lower_name.endswith((".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".mp3", ".mp4", ".wav", ".exe", ".bin", ".dll")) or lower_type.startswith(("image/", "audio/", "video/")):
+        return f"[Binary attachment: {filename} ({len(content)} bytes, {content_type or 'binary'})]"
+    else:
         try:
-            # Fallback to latin-1
-            text = content.decode("latin-1")
-        except Exception as exc:
-            logger.warning("Unable to decode document '%s': %s", filename, str(exc))
-            return f"[Binary or unsupported encoding: {filename}]"
+            text = content.decode("utf-8")
+        except UnicodeDecodeError:
+            if b"\x00" in content[:4096]:
+                return f"[Binary attachment: {filename} ({len(content)} bytes)]"
+            try:
+                text = content.decode("latin-1")
+            except Exception as exc:
+                logger.warning("Unable to decode document '%s': %s", filename, str(exc))
+                return f"[Binary or unsupported encoding: {filename}]"
 
-    # Pretty-format JSON if valid
+    text = text.replace("\x00", "")
+
     if lower_name.endswith(".json") or "application/json" in lower_type:
         try:
-            parsed = json.loads(text)
-            text = json.dumps(parsed, indent=2)
+            text = json.dumps(json.loads(text), indent=2)
         except Exception:
             pass
 

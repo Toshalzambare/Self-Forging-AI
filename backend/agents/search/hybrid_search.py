@@ -18,13 +18,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from registry.models import Tool
 from registry.repository import RegistryRepository
 from config import config
+from agents.search.text_utils import tokenize_text
 
 logger = logging.getLogger(__name__)
-
-STOP_WORDS = {
-    "a", "an", "the", "in", "on", "at", "to", "for", "of", "and", "or",
-    "is", "it", "this", "that", "please", "can", "you", "me", "with", "from"
-}
 
 
 @dataclass
@@ -40,12 +36,8 @@ class HybridToolSearcher:
 
     @staticmethod
     def _tokenize(text: str) -> Set[str]:
-        """Normalize and tokenize text into non-empty alphanumeric tokens."""
-        if not text:
-            return set()
-        clean = re.sub(r"[^a-zA-Z0-9_]+", " ", text.lower())
-        tokens = {t for t in clean.split() if len(t) > 1 and t not in STOP_WORDS}
-        return tokens
+        """Delegate tokenization and alias normalization cleanly."""
+        return tokenize_text(text)
 
     @staticmethod
     def _char_ngrams(text: str, n: int = 3) -> Set[str]:
@@ -138,18 +130,33 @@ class HybridToolSearcher:
             return 0.75
 
         query_tokens = cls._tokenize(query)
-        total_params = len(properties)
-        matched_params = 0
+        has_explicit_required = isinstance(schema.get("required"), list)
+        required_set = set(schema.get("required") or []) if has_explicit_required else set()
 
-        for param_name in properties.keys():
+        matched_weight = 0.0
+        total_weight = 0.0
+        all_optional_with_defaults = True
+
+        for param_name, prop_meta in properties.items():
+            is_optional = (
+                (has_explicit_required and param_name not in required_set)
+                or (isinstance(prop_meta, dict) and "default" in prop_meta)
+            )
+            if not is_optional:
+                all_optional_with_defaults = False
+            weight = 0.25 if is_optional else 1.0
+            total_weight += weight
+
             param_tokens = cls._tokenize(param_name)
-            if param_tokens and param_tokens.intersection(query_tokens):
-                matched_params += 1
-            elif param_name.lower() in query.lower():
-                matched_params += 1
+            if (param_tokens and param_tokens.intersection(query_tokens)) or (param_name.lower() in query.lower()):
+                matched_weight += weight
 
-        # Laplace smoothed match ratio
-        score = (matched_params + 1.0) / (total_params + 1.0)
+        if all_optional_with_defaults and matched_weight == 0.0:
+            # Tools whose every parameter has a sensible default work seamlessly without explicit parameter names
+            return 0.75
+
+        # Laplace smoothed compatibility score
+        score = (matched_weight + 1.0) / (total_weight + 1.0)
         return min(max(score, 0.0), 1.0)
 
     @staticmethod
