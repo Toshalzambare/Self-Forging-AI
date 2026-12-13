@@ -1,9 +1,11 @@
+import ast
 import json
 import logging
 from pydantic import BaseModel, Field
 from agents.state import AgentState
-from agents.llm import get_llm
+from agents.llm import llm, resolve_llm
 from agents.utils import extract_json_from_text
+from agents.utils.json_parser import extract_code_fallback
 from agents.research.engine import ResearchEngine
 from langchain_core.messages import SystemMessage, HumanMessage
 from observability import emit_agent_event, AgentLifecycleEvent
@@ -29,7 +31,12 @@ async def repair_node(state: AgentState) -> dict:
             event=AgentLifecycleEvent.REPAIR_ATTEMPT,
             status="in_progress",
             summary=f"Synthesizing repair patch based on sandbox failures (attempt {attempts + 1})...",
-            data={"attempt": attempts + 1, "errors": errors[:500]},
+            data={
+                "attempt": attempts + 1,
+                "errors": errors[:500],
+                "logs": errors,
+                "thought": f"Sandbox tests failed. Inspecting pytest failure trace and synthesizing repair patch (attempt {attempts + 1}/3).",
+            },
         )
 
     repair_guidance = ""
@@ -40,12 +47,26 @@ async def repair_node(state: AgentState) -> dict:
             logger.warning("Research error failed: %s", str(e))
             repair_guidance = ""
 
+    if user_id and "Verified Error Resolution Guidance" in repair_guidance:
+        await emit_agent_event(
+            user_id=user_id,
+            session_id=session_id,
+            event=AgentLifecycleEvent.AGENT_THINKING,
+            status="in_progress",
+            summary=f"Retrieved web remediation guidance for repair attempt {attempts + 1}.",
+            data={
+                "attempt": attempts + 1,
+                "thought": f"Searched web knowledge bases for fix patterns (attempt {attempts + 1}).",
+                "research_context": repair_guidance[:700],
+            },
+        )
+
     sys_prompt = SystemMessage(content="""
 You are the Repair Engineer. The previously forged Python tool failed its adversarial tests in the sandbox.
 Your job is to read the code and the error trace, and output the fully corrected Python code.
 Ensure the `execute` function signature remains the same.
 
-Return ONLY a valid JSON object with EXACTLY this key:
+Return ONLY a valid JSON object with newlines escaped as \\n inside standard double quotes (never use triple quotes \"\"\" inside JSON) and EXACTLY this key:
 {
   "python_code": "The complete, fixed Python script containing the `execute` function."
 }
@@ -58,16 +79,37 @@ Return ONLY a valid JSON object with EXACTLY this key:
 
     user_prompt = HumanMessage(content=user_content)
     
-    active_llm = get_llm(model=state.get("model"))
+    active_llm = resolve_llm(llm, state.get("model"))
     response = await active_llm.ainvoke([sys_prompt, user_prompt])
     content = response.content
     
     try:
         data = extract_json_from_text(content)
         repaired_code = data.get("python_code", "")
-    except Exception as e:
-        repaired_code = code + f"\n# Failed to repair: {str(e)}"
-    
+    except Exception:
+        repaired_code = extract_code_fallback(str(content), marker="def execute") or code
+
+    if repaired_code and repaired_code != code:
+        try:
+            ast.parse(repaired_code)
+        except SyntaxError:
+            logger.warning("Repaired code attempt %d has syntax error; retaining parsed code.", attempts + 1)
+
+    if user_id and repaired_code:
+        await emit_agent_event(
+            user_id=user_id,
+            session_id=session_id,
+            event=AgentLifecycleEvent.FORGE_STARTED,
+            status="in_progress",
+            summary=f"Updated tool code for repair attempt {attempts + 1}; re-running verification.",
+            data={
+                "attempt": attempts + 1,
+                "code": repaired_code,
+                "tests": state.get("adversarial_tests", ""),
+                "schema": state.get("generated_schema", {}),
+            },
+        )
+
     return {
         "generated_code": repaired_code,
         "repair_attempts": attempts + 1,

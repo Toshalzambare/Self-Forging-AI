@@ -110,7 +110,8 @@ export function useConversationManager(showToast, selectedModel) {
       }
     }
 
-    const activeModel = selectedModel || localStorage.getItem('sfa_selected_model') || 'auto';
+    const rawModel = (selectedModel || localStorage.getItem('sfa_selected_model') || '').trim();
+    const activeModel = ['omniroute auto', 'default'].includes(rawModel.toLowerCase()) ? '' : rawModel;
 
     await executeStreamMessage({
       targetConvId,

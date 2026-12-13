@@ -1,4 +1,4 @@
-from typing import TypedDict, List, Annotated
+from typing import TypedDict, List, Annotated, Any, Optional, Callable
 import operator
 from langchain_core.messages import BaseMessage
 
@@ -40,12 +40,20 @@ class AgentState(TypedDict):
     # Authenticated user/tenant ID for namespace isolation
     user_id: str
 
-    # Conversation / Session ID for observability tracing
+    # Conversation / Session & Request IDs for observability tracing
     session_id: str
+    request_id: str
+
+    # Pre-extracted arguments for execute(**args) to avoid redundant LLM calls
+    tool_arguments: dict
 
     # Tool registration status & UUID in database
     is_registered: bool
     registered_tool_id: str
+    registered_tool_name: Optional[str]
+
+    # Streaming callback injected by SSE service
+    token_callback: Optional[Callable[[str], Any]]
 
     # Sandbox infrastructure failure flag
     sandbox_error: bool

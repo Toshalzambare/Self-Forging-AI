@@ -76,7 +76,8 @@ export async function fetchSSE(path, options = {}, callbacks = {}) {
         try {
           const parsed = JSON.parse(dataStr);
           if (eventType === 'token') {
-            onToken?.(parsed.token || '');
+            const chunk = parsed.chunk ?? parsed.token ?? '';
+            if (chunk) onToken?.(chunk);
           } else if (eventType === 'thinking') {
             onThinking?.(parsed.thought || '');
           } else if (eventType === 'activity') {
@@ -86,7 +87,7 @@ export async function fetchSSE(path, options = {}, callbacks = {}) {
           } else if (eventType === 'done') {
             onDone?.(parsed);
           } else if (eventType === 'error') {
-            onError?.(new Error(parsed.error || 'Server stream error'));
+            onError?.(new Error(parsed.detail || parsed.error || 'Server stream error'));
           }
         } catch (err) {
           console.warn('[SSE] JSON parse warning:', err, dataStr);

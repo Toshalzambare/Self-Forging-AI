@@ -8,7 +8,7 @@ import pytest
 # Add backend directory to sys.path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "backend"))
 
-from agents.utils.json_parser import extract_json_from_text, JSONExtractionError
+from agents.utils.json_parser import extract_json_from_text, extract_code_fallback, JSONExtractionError
 from agents.llm import get_llm, llm
 from config import config
 
@@ -96,14 +96,48 @@ def test_empty_input_raises_extraction_error():
         extract_json_from_text(None)
 
 
+def test_triple_quoted_python_values_inside_json():
+    """Verify local models outputting Python triple-quoted strings inside JSON parse cleanly."""
+    qwen_output = '''```json
+{
+  "pytest_code": """
+import pytest
+from generated_tool import execute
+
+def test_execute_valid():
+    \"\"\"Inline docstring test.\"\"\"
+    res = execute(10)
+    assert res["status"] == "Approved"
+"""
+}
+```'''
+    result = extract_json_from_text(qwen_output)
+    assert "from generated_tool import execute" in result["pytest_code"]
+    assert "def test_execute_valid():" in result["pytest_code"]
+
+    multi_field = '''{
+  "python_code": """
+def execute(x: int) -> int:
+    return x * 2
+""",
+  "json_schema": {"type": "object", "properties": {"x": {"type": "integer"}}}
+}'''
+    parsed = extract_json_from_text(multi_field)
+    assert "def execute(x: int)" in parsed["python_code"]
+    assert parsed["json_schema"]["type"] == "object"
+
+    raw_fence = "Here are the tests:\n```python\nfrom generated_tool import execute\ndef test_ok(): assert True\n```"
+    assert "def test_ok()" in extract_code_fallback(raw_fence, marker="def test_")
+
+
 def test_llm_client_resilience_configuration():
     """Verify that get_llm instantiates ChatOpenAI with configured timeouts and retries."""
     custom_llm = get_llm(temperature=0.7)
     assert custom_llm.temperature == 0.7
-    assert custom_llm.request_timeout == config.LLM_REQUEST_TIMEOUT
+    assert custom_llm.request_timeout == config.active_llm_timeout()
     assert custom_llm.max_retries == config.LLM_MAX_RETRIES
 
     # Default singleton has temperature 0.0
     assert llm.temperature == 0.0
-    assert llm.request_timeout == config.LLM_REQUEST_TIMEOUT
+    assert llm.request_timeout == config.active_llm_timeout()
     assert llm.max_retries == config.LLM_MAX_RETRIES

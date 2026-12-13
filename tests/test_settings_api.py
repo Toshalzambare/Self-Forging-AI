@@ -57,7 +57,8 @@ async def test_settings_profile():
         assert data["id"] == str(user.id)
         assert "active_model" in data
         assert "active_endpoint" in data
-        assert data["active_provider"] == "OmniRoute"
+        expected_provider = "Ollama Local" if config.USE_LOCAL_OLLAMA else "OmniRoute"
+        assert data["active_provider"] == expected_provider
 
 
 @pytest.mark.asyncio

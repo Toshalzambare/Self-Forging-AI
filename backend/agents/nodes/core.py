@@ -10,7 +10,7 @@ from agents.state import AgentState
 from langchain_openai import ChatOpenAI
 from agents.llm import llm, get_llm
 from agents.utils import extract_json_from_text
-from agents.nodes.runtime_exec import handle_runtime_execution
+from agents.nodes.runtime_exec import handle_runtime_execution, stream_grounded_reply
 from agents.execution.tool_runner import execute_tool, extract_tool_arguments
 from langchain_core.messages import SystemMessage, HumanMessage, AIMessage
 from observability import emit_agent_event, AgentLifecycleEvent
@@ -107,30 +107,25 @@ async def core_node(state: AgentState) -> dict:
                                     user_id=user_id, session_id=session_id,
                                     event=AgentLifecycleEvent.TOOL_REUSED, status="success",
                                     summary=f"Reused verified tool '{tool.name}' (Gate score: {tool.gate_score:.2f}).",
-                                    data={"tool_name": tool.name, "tool_id": str(tool.id)},
+                                    data={
+                                        "tool_name": tool.name,
+                                        "tool_id": str(tool.id),
+                                        "code": tool.code,
+                                        "schema": tool.schema_json,
+                                        "tests": tool.tests_code,
+                                        "thought": f"Matched existing tool '{tool.name}' (Hybrid score {match.score:.2f}). Dual-Gate verified & executed.",
+                                    },
                                 )
-                            sys_prompt = SystemMessage(content="""
-You are an articulate, warm, and helpful AI assistant. An existing verified tool passed Dual-Gate qualification and executed to fulfill the user's inquiry.
-Deliver a direct, natural, and engaging response answering the user's question clearly with the computed result.
-Do NOT output raw JSON schemas, Python function definitions, or pytest code in your reply.
-""")
-                            user_prompt = HumanMessage(content=f"User Task: {task_prompt}\nTool Reused: {tool.name}\nArguments: {args}\nResult: {exec_result.get('result')}\nFormulate the final response:")
-                            token_cb = state.get("token_callback")
-                            if token_cb and hasattr(active_llm, "astream"):
-                                chunks = []
-                                async for chunk in active_llm.astream([sys_prompt, user_prompt]):
-                                    txt = chunk.content if hasattr(chunk, "content") else str(chunk)
-                                    chunks.append(txt)
-                                    try:
-                                        res = token_cb(txt)
-                                        if asyncio.iscoroutine(res):
-                                            await res
-                                    except Exception:
-                                        pass
-                                reply = "".join(chunks)
-                            else:
-                                res = await active_llm.ainvoke([sys_prompt, user_prompt])
-                                reply = res.content
+                            reply = await stream_grounded_reply(
+                                active_llm=active_llm,
+                                task=task_prompt,
+                                tool_name=tool.name,
+                                args=args,
+                                result=exec_result.get("result"),
+                                attachments=state.get("attachments") or [],
+                                reused=True,
+                                token_cb=state.get("token_callback"),
+                            )
                         else:
                             err = exec_result.get("error", "Unknown error")
                             if user_id:
@@ -153,6 +148,9 @@ Do NOT output raw JSON schemas, Python function definitions, or pytest code in y
                                             "is_tool_reused": True,
                                             "tool_id": tool.id,
                                             "tool_name": tool.name,
+                                            "code": tool.code,
+                                            "schema": tool.schema_json,
+                                            "tests": tool.tests_code,
                                             "match_score": match.score,
                                             "gate_score": tool.gate_score,
                                             "reuse_count": tool.reuse_count,
@@ -173,9 +171,9 @@ You are the Core Orchestration Agent of the Self-Forging AI platform.
 Your job is to determine whether the user request requires creating a Python computational tool or can be answered directly.
 
 MANDATORY RULES:
-1. ANY request involving mathematical computation, number sequences (e.g., Fibonacci, primes, factorials, powers), string manipulation, data parsing, hashing, sorting, unit conversions, or custom algorithms MUST have "is_tool_needed": true.
-2. NEVER calculate mathematics, algorithms, or number sequences in your head. Always delegate to a synthesized Python tool to guarantee mathematical accuracy.
-3. Set "is_tool_needed": false ONLY for conversational greetings ("hi", "hello"), conceptual questions ("what is a neural network?"), or general explanations.
+1. ANY request involving mathematical computation, number sequences, statistical metrics, data/log parsing, financial formulas, string/text transformation, hashing, sorting, redaction, unit conversions, or custom algorithms MUST have "is_tool_needed": true.
+2. NEVER calculate mathematics, algorithms, or aggregates in your head. Always delegate to a synthesized Python tool to guarantee exact accuracy.
+3. Set "is_tool_needed": false ONLY for conversational greetings ("hi", "hello"), conceptual questions, or simple text summarization. If answering from an attached document without a tool, cite it inline using [[doc:<filename>]].
 
 Return ONLY a valid JSON object with EXACTLY this structure:
 {
@@ -202,7 +200,8 @@ Return ONLY a valid JSON object with EXACTLY this structure:
         logger.warning("JSON parsing failed in core_node: %s. Analyzing task keywords for fallback.", e)
         comp_keywords = [
             "calculate", "compute", "fibonacci", "algorithm", "prime", "factorial",
-            "convert", "hash", "parse", "sort", "tool", "sequence", "solve", "math"
+            "convert", "hash", "parse", "sort", "tool", "sequence", "solve", "math",
+            "analyze", "extract", "statistics", "redact", "sanitize",
         ]
         task_lower = task_prompt.lower()
         if any(kw in task_lower for kw in comp_keywords):
@@ -213,6 +212,19 @@ Return ONLY a valid JSON object with EXACTLY this structure:
             is_tool_needed = False
             missing_cap = ""
             reply = content.strip() if content.strip() else "I have processed your request."
+
+    if not is_tool_needed and state.get("token_callback") and reply:
+        token_cb = state["token_callback"]
+        words = reply.split(" ")
+        for idx, word in enumerate(words):
+            chunk = word if idx == len(words) - 1 else f"{word} "
+            try:
+                cb_res = token_cb(chunk)
+                if asyncio.iscoroutine(cb_res):
+                    await cb_res
+            except Exception:
+                pass
+            await asyncio.sleep(0.012)
 
     return {
         "missing_capability": missing_cap if is_tool_needed else "",

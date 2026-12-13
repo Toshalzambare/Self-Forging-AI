@@ -3,6 +3,8 @@ import { useSearchParams } from 'react-router-dom';
 import { apiFetch, APP_NAME } from '../config.js';
 import LogFilterBar from '../components/logs/LogFilterBar.jsx';
 import LogTraceModal from '../components/logs/LogTraceModal.jsx';
+import AuditRequestGroup from '../components/logs/AuditRequestGroup.jsx';
+import { groupEventsByRequest } from '../components/activity/activityGrouping.js';
 
 const ActivityLogsPage = ({ showToast }) => {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -54,27 +56,24 @@ const ActivityLogsPage = ({ showToast }) => {
     setSearchParams({});
   };
 
+  const groupedRequests = useMemo(() => groupEventsByRequest(logs), [logs]);
+
   const counts = useMemo(() => {
-    const res = { all: logs.length, success: 0, failed: 0, security_violation: 0, in_progress: 0 };
-    logs.forEach((l) => {
-      const s = (l.status || '').toLowerCase();
-      if (s === 'success' || s === 'passed') res.success += 1;
-      else if (s === 'failed' || s === 'error') res.failed += 1;
+    const res = { all: groupedRequests.length, success: 0, failed: 0, security_violation: 0, in_progress: 0 };
+    groupedRequests.forEach((g) => {
+      const s = (g.status || '').toLowerCase();
+      if (s === 'success') res.success += 1;
+      else if (s === 'failed') res.failed += 1;
       else if (s === 'security_violation') res.security_violation += 1;
       else if (s === 'in_progress') res.in_progress += 1;
     });
     return res;
-  }, [logs]);
+  }, [groupedRequests]);
 
-  const visibleLogs = useMemo(() => {
-    if (!statusFilter || statusFilter === 'all') return logs;
-    return logs.filter((l) => {
-      const s = (l.status || '').toLowerCase();
-      if (statusFilter === 'success') return s === 'success' || s === 'passed';
-      if (statusFilter === 'failed') return s === 'failed' || s === 'error';
-      return s === statusFilter.toLowerCase();
-    });
-  }, [logs, statusFilter]);
+  const visibleGroups = useMemo(() => {
+    if (!statusFilter || statusFilter === 'all') return groupedRequests;
+    return groupedRequests.filter((g) => (g.status || '').toLowerCase() === statusFilter.toLowerCase());
+  }, [groupedRequests, statusFilter]);
 
   return (
     <main className="pt-20 min-h-screen bg-surface px-4 sm:px-6 py-6 max-w-7xl mx-auto w-full pb-16">
@@ -124,7 +123,7 @@ const ActivityLogsPage = ({ showToast }) => {
             <span className="material-symbols-outlined text-[28px] animate-spin text-primary">sync</span>
             <span className="text-xs">Loading activity audit logs...</span>
           </div>
-        ) : visibleLogs.length === 0 ? (
+        ) : visibleGroups.length === 0 ? (
           <div className="text-center py-16 px-4 rounded-2xl bg-surface-container-low border border-outline-variant/20 flex flex-col items-center justify-center space-y-3">
             <div className="w-12 h-12 rounded-xl bg-primary-container/20 text-primary flex items-center justify-center">
               <span className="material-symbols-outlined text-[28px]">history</span>
@@ -137,68 +136,14 @@ const ActivityLogsPage = ({ showToast }) => {
             </p>
           </div>
         ) : (
-          visibleLogs.map((log) => {
-            const isError = log.status === 'error' || log.status === 'failed' || log.status === 'security_violation';
-            let summary = log.details || '';
-            try {
-              const obj = JSON.parse(log.details);
-              summary = obj.summary || log.details;
-            } catch (_) {}
-
-            return (
-              <div
-                key={log.id}
-                className="bg-surface-container-low rounded-2xl p-4 sm:p-5 shadow-sm hover:bg-surface-container/60 transition border border-outline-variant/15 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-              >
-                <div className="flex items-start space-x-3.5 min-w-0">
-                  <div
-                    className={`w-9 h-9 rounded-xl flex items-center justify-center mt-0.5 shrink-0 ${
-                      isError ? 'bg-error-container/20 text-error' : 'bg-primary-container/20 text-primary'
-                    }`}
-                  >
-                    <span className="material-symbols-outlined text-[19px]">
-                      {log.status === 'security_violation' ? 'security' : isError ? 'warning' : 'check_circle'}
-                    </span>
-                  </div>
-
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span
-                        className={`text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-md border font-mono ${
-                          isError ? 'text-error border-error/20 bg-error-container/10' : 'text-primary border-primary/20 bg-primary-container/10'
-                        }`}
-                      >
-                        {log.action}
-                      </span>
-                      <span className="text-on-surface-variant/40">•</span>
-                      <span className="font-mono text-[11px] text-on-surface-variant">
-                        {log.created_at ? new Date(log.created_at).toLocaleString() : ''}
-                      </span>
-                    </div>
-
-                    <p className="text-xs sm:text-sm text-on-surface font-medium mt-1.5 leading-relaxed line-clamp-2">
-                      {summary}
-                    </p>
-
-                    {log.session_id && (
-                      <span className="inline-block mt-1 font-mono text-[11px] text-outline">
-                        Session ID: {log.session_id}
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => setInspectingLog(log)}
-                  className="px-3.5 py-2 rounded-xl bg-surface-container hover:bg-surface-container-high text-xs font-semibold text-primary border border-outline-variant/20 transition flex items-center space-x-1.5 shrink-0 self-end sm:self-center"
-                >
-                  <span className="material-symbols-outlined text-[16px]">visibility</span>
-                  <span>Inspect Trace</span>
-                </button>
-              </div>
-            );
-          })
+          visibleGroups.map((group, idx) => (
+            <AuditRequestGroup
+              key={group.requestId}
+              group={group}
+              defaultExpanded={idx === 0}
+              onInspect={setInspectingLog}
+            />
+          ))
         )}
       </div>
 

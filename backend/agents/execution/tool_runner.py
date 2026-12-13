@@ -148,6 +148,10 @@ async def extract_tool_arguments(
         return {}
 
     tool_schema = schema or {}
+    # Optimization: skip LLM call if schema explicitly defines zero parameters
+    if isinstance(tool_schema, dict) and tool_schema.get("type") == "object" and tool_schema.get("properties") == {}:
+        return {}
+
     sys_prompt = SystemMessage(content="""
 You are a parameter extraction specialist.
 Given a user's task and a target tool's JSON schema, extract the exact arguments needed to execute the tool.

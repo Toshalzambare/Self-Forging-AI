@@ -79,8 +79,8 @@ const Header = ({ onOpenModelModal, onToggleLogsDrawer, selectedModel, user, onL
               className="flex items-center space-x-1.5 px-2 sm:px-3 py-1.5 rounded-xl bg-surface-container hover:bg-surface-container-high border border-outline-variant/30 text-on-surface text-xs transition-colors shadow-sm"
               title="Switch model"
             >
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 flex-shrink-0" />
-              <span className="font-medium hidden sm:inline max-w-[140px] truncate">{selectedModel}</span>
+              <span className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${selectedModel ? 'bg-emerald-400' : 'bg-amber-400 animate-pulse'}`} />
+              <span className="font-medium hidden sm:inline max-w-[160px] truncate font-mono">{selectedModel || 'Select Model'}</span>
               <span className="material-symbols-outlined text-[14px] text-outline">unfold_more</span>
             </button>
 

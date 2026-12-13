@@ -8,6 +8,7 @@ from agents.nodes.forge import forge_node
 from agents.nodes.tester import tester_node
 from agents.nodes.repair import repair_node
 from agents.nodes.register import register_node
+from agents.nodes.failure_explainer import explain_forge_failure
 
 from sandbox.profiler import check_security
 from sandbox.executor import execute_in_sandbox, INFRASTRUCTURE_ERROR_MARKERS
@@ -28,6 +29,7 @@ async def verify_node(state: AgentState) -> dict:
         test_violations = [f"[tests] {v}" for v in check_security(tests)]
         violations += test_violations
 
+    attempt_num = state.get("repair_attempts", 0) + 1
     if violations:
         if user_id:
             await emit_agent_event(
@@ -36,7 +38,7 @@ async def verify_node(state: AgentState) -> dict:
                 event=AgentLifecycleEvent.TOOL_FAILED,
                 status="security_violation",
                 summary="Code or test suite rejected by Admission Gate semantic profiler.",
-                data={"violations": violations, "code_preview": code[:200]},
+                data={"violations": violations, "attempt": attempt_num, "code_preview": code[:200]},
             )
         return {
             "tests_passed": False,
@@ -90,7 +92,13 @@ async def verify_node(state: AgentState) -> dict:
                 event=AgentLifecycleEvent.TOOL_VERIFIED,
                 status="success",
                 summary="Sandbox test verification passed successfully.",
-                data={"logs": logs},
+                data={
+                    "logs": logs,
+                    "code": code,
+                    "tests": tests,
+                    "schema": state.get("generated_schema", {}),
+                    "thought": "All adversarial pytest cases passed in the isolated Docker sandbox.",
+                },
             )
         elif is_infra_error:
             await emit_agent_event(
@@ -99,7 +107,7 @@ async def verify_node(state: AgentState) -> dict:
                 event=AgentLifecycleEvent.TOOL_FAILED,
                 status="failed",
                 summary="Sandbox infrastructure failure detected. Halting repair attempts.",
-                data={"logs": logs},
+                data={"attempt": attempt_num, "logs": logs, "code": code, "tests": tests},
             )
         else:
             await emit_agent_event(
@@ -107,8 +115,8 @@ async def verify_node(state: AgentState) -> dict:
                 session_id=session_id,
                 event=AgentLifecycleEvent.TOOL_FAILED,
                 status="failed",
-                summary=f"Sandbox test verification failed (attempt {state.get('repair_attempts', 0) + 1}).",
-                data={"logs": logs},
+                summary=f"Sandbox test verification failed (attempt {attempt_num}).",
+                data={"attempt": attempt_num, "logs": logs, "code": code, "tests": tests},
             )
     
     return {
@@ -157,18 +165,9 @@ def build_graph():
     workflow.add_node("repair", repair_node)
     workflow.add_node("register", register_node)
     
-    # Add a failure node just to gracefully handle unrepairable code or infra failure
+    # Add a failure node to stream a clear user-facing explanation on unrepairable failure
     async def failure_node(state: AgentState) -> dict:
-        if state.get("test_suite_missing"):
-            msg = "Test generation did not produce a runnable pytest suite."
-        elif state.get("test_security_rejected"):
-            msg = "The generated test suite was rejected by the security profiler."
-        elif state.get("sandbox_error"):
-            msg = "Tool verification could not run because the Docker sandbox is unavailable."
-        else:
-            attempts = state.get("repair_attempts", 0)
-            msg = f"Failed to forge a working tool after {attempts} repair attempts." if attempts else "Failed to forge a working tool."
-        return {"messages": [{"role": "assistant", "content": msg}]}
+        return await explain_forge_failure(state)
     workflow.add_node("end_failure", failure_node)
 
     # Define edges

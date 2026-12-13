@@ -136,7 +136,7 @@ const ConversationPage = ({
               title="Select LLM model"
             >
               <span className="material-symbols-outlined text-[15px] text-indigo-400">tune</span>
-              <span className="truncate max-w-[80px] sm:max-w-[120px]">{selectedModel}</span>
+              <span className="truncate max-w-[100px] sm:max-w-[150px] font-mono">{selectedModel || 'Select Model'}</span>
             </button>
 
             {activeId && (
@@ -189,6 +189,8 @@ const ConversationPage = ({
                       <ChatMessage
                         key={m.id}
                         message={m}
+                        attachments={attachments}
+                        conversationId={activeId}
                         onRetry={retryTarget && !isSending ? () => sendMessage(retryTarget) : undefined}
                       />
                     );

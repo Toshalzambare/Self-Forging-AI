@@ -44,6 +44,14 @@ const ForgeStateBanner = ({ state, repairAttempts = 0 }) => {
       iconColor: 'text-emerald-400',
       animate: '',
     },
+    reused: {
+      icon: 'recycling',
+      label: 'Verified Tool Reused (Dual-Gate Passed)',
+      desc: 'Matched existing tool via Hybrid Search and re-verified it before execution.',
+      bg: 'bg-sky-950/40 border-sky-500/30 text-sky-300',
+      iconColor: 'text-sky-400',
+      animate: '',
+    },
     failed: {
       icon: 'gpp_bad',
       label: 'Verification Gate Failed',

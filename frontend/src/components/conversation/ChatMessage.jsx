@@ -6,7 +6,7 @@ import ThinkingBlock from './ThinkingBlock.jsx';
 import CitationModal from './CitationModal.jsx';
 import { renderContentWithCitations } from './citationParser.jsx';
 
-const ChatMessage = ({ message, onRetry }) => {
+const ChatMessage = ({ message, onRetry, attachments = [], conversationId }) => {
   const [copied, setCopied] = useState(false);
   const [selectedCitation, setSelectedCitation] = useState(null);
   const isUser = message.role === 'user';
@@ -23,10 +23,33 @@ const ChatMessage = ({ message, onRetry }) => {
     : message.time || '';
 
   const forgeData = message.forge_data || {};
-  const forgedTool = forgeData.forged_tool || message.forgedTool;
+  const thinkingText = message.thinking || forgeData.thinking_log || '';
+  const thinkingDurationMs = message.thinkingDurationMs || forgeData.thinking_duration_ms || 0;
+  const forgedTool =
+    forgeData.forged_tool ||
+    message.forgedTool ||
+    (forgeData.code || forgeData.tests || forgeData.tool_name
+      ? {
+          name: forgeData.tool_name || forgeData.tool_id || 'Synthesized Tool',
+          code: forgeData.code || '',
+          schema: forgeData.schema || null,
+          tests: forgeData.tests || '',
+        }
+      : null);
   const sandboxResults = forgeData.sandbox_results || message.sandboxResults;
-  const testsPassed = forgeData.tests_passed !== undefined ? forgeData.tests_passed : message.testsPassed;
+  const testsPassed =
+    forgeData.tests_passed !== undefined
+      ? forgeData.tests_passed
+      : message.testsPassed !== undefined
+      ? message.testsPassed
+      : Boolean(forgeData.is_tool_reused);
   const repairAttempts = forgeData.repair_attempts || message.repairAttempts || 0;
+  const mergedAttachments =
+    message.attachments?.length > 0
+      ? message.attachments
+      : forgeData.attachments?.length > 0
+      ? forgeData.attachments
+      : attachments;
 
   return (
     <div className={`flex w-full ${isUser ? 'justify-end' : 'justify-start'} animate-fadeIn mb-5`}>
@@ -61,11 +84,11 @@ const ChatMessage = ({ message, onRetry }) => {
             }`}
           >
             {/* Collapsible Agent Thinking Process */}
-            {!isUser && (message.thinking || message.isThinking) && (
+            {!isUser && (thinkingText || message.isThinking) && (
               <ThinkingBlock
-                thinking={message.thinking}
+                thinking={thinkingText}
                 isThinking={message.isThinking}
-                durationMs={message.thinkingDurationMs}
+                durationMs={thinkingDurationMs}
               />
             )}
 
@@ -149,7 +172,8 @@ const ChatMessage = ({ message, onRetry }) => {
         isOpen={Boolean(selectedCitation)}
         citation={selectedCitation}
         toolData={forgedTool || forgeData}
-        docData={message.attachments?.[0]}
+        attachments={mergedAttachments}
+        conversationId={conversationId}
         onClose={() => setSelectedCitation(null)}
       />
     </div>
@@ -166,6 +190,9 @@ export default React.memo(ChatMessage, (prevProps, nextProps) => {
     prevProps.message.thinking === nextProps.message.thinking &&
     prevProps.message.isLoading === nextProps.message.isLoading &&
     prevProps.message.isError === nextProps.message.isError &&
+    prevProps.message.forge_data === nextProps.message.forge_data &&
+    prevProps.attachments === nextProps.attachments &&
+    prevProps.conversationId === nextProps.conversationId &&
     prevProps.onRetry === nextProps.onRetry
   );
 });

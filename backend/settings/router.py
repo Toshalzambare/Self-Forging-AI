@@ -19,6 +19,7 @@ from auth.dependencies import get_current_user
 from agents.research.doc_extractor import is_safe_url_async, resolve_safe_target_async
 from config import config
 from settings.schemas import ProviderUpdate, SandboxUpdate, McpServerCreate, McpServerTest
+from settings.models_router import get_user_selected_model
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
@@ -49,9 +50,9 @@ async def get_settings_profile(current_user: User = Depends(get_current_user)):
         "email": current_user.email,
         "username": current_user.username,
         "auth_provider": current_user.auth_provider,
-        "active_model": config.OMNIROUTE_MODEL,
-        "active_endpoint": config.OMNIROUTE_BASE_URL,
-        "active_provider": "OmniRoute",
+        "active_model": get_user_selected_model(str(current_user.id)) or config.active_llm_model(),
+        "active_endpoint": config.active_llm_base_url(),
+        "active_provider": "Ollama Local" if config.USE_LOCAL_OLLAMA else "OmniRoute",
     }
 
 

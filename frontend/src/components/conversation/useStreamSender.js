@@ -41,6 +41,15 @@ export async function executeStreamMessage({
   setIsSending(true);
   setActiveForgeState('detecting');
 
+  let thinkingEndTime = null;
+  let lastTokenSeen = false;
+
+  const dispatchLiveActivity = (act) => {
+    if (typeof window !== 'undefined' && act) {
+      window.dispatchEvent(new CustomEvent('sfa-live-activity', { detail: act }));
+    }
+  };
+
   await fetchSSE(`/api/conversations/${targetConvId}/stream`, {
     method: 'POST',
     body: JSON.stringify({
@@ -60,15 +69,28 @@ export async function executeStreamMessage({
     },
     onToken: (token) => {
       if (activeIdRef.current !== targetConvId) return;
+      if (!lastTokenSeen) {
+        lastTokenSeen = true;
+        thinkingEndTime = Date.now();
+      }
+      const computedDuration = thinkingEndTime ? thinkingEndTime - startTime : 0;
       setMessages((prev) =>
         prev.map((m) =>
           m.id === tempAiId
-            ? { ...m, isLoading: false, isThinking: false, isStreaming: true, content: (m.content || '') + token }
+            ? {
+                ...m,
+                isLoading: false,
+                isThinking: false,
+                isStreaming: true,
+                thinkingDurationMs: m.thinkingDurationMs || computedDuration,
+                content: (m.content || '') + token,
+              }
             : m
         )
       );
     },
     onActivity: (act) => {
+      dispatchLiveActivity(act);
       if (activeIdRef.current !== targetConvId) return;
       setMessages((prev) =>
         prev.map((m) =>
@@ -86,9 +108,11 @@ export async function executeStreamMessage({
       );
     },
     onLifecycle: (ev) => {
+      dispatchLiveActivity(ev);
       const type = ev.event;
       if (type === 'FORGE_STARTED') setActiveForgeState('forging');
       else if (type === 'SANDBOX_TESTING') setActiveForgeState('testing');
+      else if (type === 'REPAIR_ATTEMPT') setActiveForgeState('repairing');
       else if (type === 'TOOL_VERIFIED') setActiveForgeState('verified');
       else if (type === 'TOOL_FAILED') setActiveForgeState('failed');
       else if (type === 'TOOL_REUSED') setActiveForgeState('reused');
@@ -96,7 +120,7 @@ export async function executeStreamMessage({
     onDone: (doneData) => {
       setIsSending(false);
       const fData = doneData.forge_data;
-      const totalDuration = Date.now() - startTime;
+      const totalDuration = (thinkingEndTime || Date.now()) - startTime;
       if (fData?.is_tool_forged) {
         setActiveForgeState(fData.tests_passed ? 'verified' : 'failed');
         setTimeout(() => setActiveForgeState(null), 3000);
@@ -104,6 +128,9 @@ export async function executeStreamMessage({
           fData.tests_passed ? 'Tool Forged!' : 'Forge Failed',
           fData.tests_passed ? 'Synthesized, tested, and registered new capability.' : 'Sandbox verification failed.'
         );
+      } else if (fData?.is_tool_reused) {
+        setActiveForgeState('reused');
+        setTimeout(() => setActiveForgeState(null), 2500);
       } else {
         setActiveForgeState(null);
       }
@@ -115,10 +142,12 @@ export async function executeStreamMessage({
               ? {
                   ...m,
                   id: doneData.message_id || tempAiId,
+                  content: m.content || doneData.reply || '',
+                  thinking: m.thinking || fData?.thinking_log || '',
                   isLoading: false,
                   isStreaming: false,
                   isThinking: false,
-                  thinkingDurationMs: m.thinkingDurationMs || totalDuration,
+                  thinkingDurationMs: m.thinkingDurationMs || fData?.thinking_duration_ms || totalDuration,
                   forge_data: fData || m.forge_data,
                 }
               : m

@@ -1,9 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useActivityWebSocket } from '../utils/useActivityWebSocket.js';
 import { apiFetch } from '../config.js';
 import ActivityCodeTab from './activity/ActivityCodeTab.jsx';
 import ActivitySandboxTab from './activity/ActivitySandboxTab.jsx';
+import ActivityRequestGroup from './activity/ActivityRequestGroup.jsx';
+import { groupEventsByRequest } from './activity/activityGrouping.js';
 
 const EVENT_CONFIG = {
   AGENT_THINKING: { label: 'Thinking', color: 'text-indigo-400 bg-indigo-500/10 border-indigo-500/20', icon: 'psychology' },
@@ -18,13 +20,23 @@ const EVENT_CONFIG = {
 const ActivityDrawer = ({ isOpen, onClose, showToast }) => {
   const navigate = useNavigate();
   const { events, connectionStatus, clearEvents, isPaused, setIsPaused } = useActivityWebSocket();
+  const [sseEvents, setSseEvents] = useState([]);
   const [activeTab, setActiveTab] = useState('timeline'); // 'timeline' | 'code' | 'sandbox'
   const [historicalLogs, setHistoricalLogs] = useState([]);
   const [expandedTraceId, setExpandedTraceId] = useState(null);
 
   useEffect(() => {
-    if (isOpen && events.length === 0) {
-      apiFetch('/api/logs?limit=15')
+    const onLiveActivity = (e) => {
+      if (isPaused || !e?.detail) return;
+      setSseEvents((prev) => [e.detail, ...prev].slice(0, 100));
+    };
+    window.addEventListener('sfa-live-activity', onLiveActivity);
+    return () => window.removeEventListener('sfa-live-activity', onLiveActivity);
+  }, [isPaused]);
+
+  useEffect(() => {
+    if (isOpen && events.length === 0 && sseEvents.length === 0) {
+      apiFetch('/api/logs?limit=40')
         .then((data) => {
           const transformed = (data.logs || []).map((l) => {
             let parsedData = {};
@@ -48,22 +60,32 @@ const ActivityDrawer = ({ isOpen, onClose, showToast }) => {
         })
         .catch((err) => console.warn('Failed to load initial audit logs:', err));
     }
-  }, [isOpen, events.length]);
+  }, [isOpen, events.length, sseEvents.length]);
+
+  const seenKeys = new Set();
+  const mergedLive = [...sseEvents, ...events].filter((item) => {
+    const key = `${item.event}-${item.timestamp}-${item.summary}`;
+    if (seenKeys.has(key)) return false;
+    seenKeys.add(key);
+    return true;
+  });
+  const displayList = mergedLive.length > 0 ? mergedLive : historicalLogs;
+  const requestGroups = useMemo(() => groupEventsByRequest(displayList), [displayList]);
 
   if (!isOpen) return null;
 
-  const displayList = events.length > 0 ? events : historicalLogs;
-
-  // Extract latest synthesized code, test suite, and sandbox logs
-  const latestCodeEvent = displayList.find((e) => e.data?.code || e.data?.code_preview || e.data?.tests);
+  const latestCodeEv = displayList.find((e) => e.data?.code || e.data?.code_preview);
+  const latestTestEv = displayList.find((e) => e.data?.tests);
+  const latestSchemaEv = displayList.find((e) => e.data?.schema);
+  const latestNameEv = displayList.find((e) => e.data?.tool_name || e.data?.tool_id);
   const latestSandboxEvent = displayList.find(
     (e) => e.data?.logs || e.event === 'SANDBOX_TESTING' || e.event === 'TOOL_VERIFIED' || e.event === 'TOOL_FAILED'
   );
 
-  const toolCode = latestCodeEvent?.data?.code || latestCodeEvent?.data?.code_preview || '';
-  const testCode = latestCodeEvent?.data?.tests || '';
-  const toolName = latestCodeEvent?.data?.tool_name || latestCodeEvent?.data?.tool_id || '';
-  const schema = latestCodeEvent?.data?.schema || null;
+  const toolCode = latestCodeEv?.data?.code || latestCodeEv?.data?.code_preview || '';
+  const testCode = latestTestEv?.data?.tests || '';
+  const toolName = latestNameEv?.data?.tool_name || latestNameEv?.data?.tool_id || '';
+  const schema = latestSchemaEv?.data?.schema || null;
 
   const sandboxLogs = latestSandboxEvent?.data?.logs || '';
   const isSandboxRunning = latestSandboxEvent?.event === 'SANDBOX_TESTING' && latestSandboxEvent?.status === 'in_progress';
@@ -95,7 +117,10 @@ const ActivityDrawer = ({ isOpen, onClose, showToast }) => {
             <span className="material-symbols-outlined text-[18px]">{isPaused ? 'play_arrow' : 'pause'}</span>
           </button>
           <button
-            onClick={clearEvents}
+            onClick={() => {
+              clearEvents();
+              setSseEvents([]);
+            }}
             className="p-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-slate-900 transition"
             title="Clear feed"
           >
@@ -147,58 +172,30 @@ const ActivityDrawer = ({ isOpen, onClose, showToast }) => {
           <ActivityCodeTab toolCode={toolCode} testCode={testCode} toolName={toolName} schema={schema} />
         ) : activeTab === 'sandbox' ? (
           <ActivitySandboxTab sandboxLogs={sandboxLogs} testsPassed={testsPassed} isRunning={isSandboxRunning} />
-        ) : displayList.length === 0 ? (
+        ) : requestGroups.length === 0 ? (
           <div className="text-center py-20 text-xs text-slate-500 space-y-2">
             <span className="material-symbols-outlined text-[32px] text-slate-600">radar</span>
             <p>Awaiting agent lifecycle events...</p>
           </div>
         ) : (
           <div className="space-y-3">
-            {displayList.map((item, idx) => {
-              const config = EVENT_CONFIG[item.event] || { label: item.event, color: 'text-slate-200 bg-slate-900 border-slate-800', icon: 'info' };
-              const itemKey = item.id || `${item.timestamp}-${idx}`;
-              const isExpanded = expandedTraceId === itemKey;
-              return (
-                <div key={itemKey} className="p-3.5 rounded-xl bg-slate-900/60 border border-slate-800 shadow-sm text-xs space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className={`px-2 py-0.5 rounded-md font-semibold text-[10px] tracking-wider uppercase border flex items-center space-x-1 ${config.color}`}>
-                      <span className="material-symbols-outlined text-[13px]">{config.icon}</span>
-                      <span>{config.label}</span>
-                    </span>
-                    <span className="text-[11px] font-mono text-slate-500">
-                      {item.timestamp ? new Date(item.timestamp).toLocaleTimeString() : ''}
-                    </span>
-                  </div>
-                  <p className="text-slate-200 font-medium leading-relaxed">{item.summary}</p>
-                  <div className="flex items-center justify-between pt-1 border-t border-slate-800/60 text-[11px]">
-                    <span className="font-mono text-slate-500 truncate max-w-[200px]">
-                      {item.session_id ? `Session: ${item.session_id.slice(0, 10)}...` : 'Global Session'}
-                    </span>
-                    {item.data && Object.keys(item.data).length > 0 && (
-                      <button
-                        onClick={() => setExpandedTraceId(isExpanded ? null : itemKey)}
-                        className="text-slate-400 hover:text-slate-200 flex items-center space-x-0.5 font-medium"
-                      >
-                        <span>{isExpanded ? 'Hide' : 'Trace'}</span>
-                        <span className="material-symbols-outlined text-[14px]">{isExpanded ? 'expand_less' : 'expand_more'}</span>
-                      </button>
-                    )}
-                  </div>
-                  {isExpanded && item.data && (
-                    <pre className="mt-2 p-2.5 rounded-lg bg-slate-950 text-[10px] font-mono text-slate-300 overflow-x-auto max-h-40 border border-slate-800 custom-scrollbar whitespace-pre-wrap">
-                      {JSON.stringify(item.data, null, 2)}
-                    </pre>
-                  )}
-                </div>
-              );
-            })}
+            {requestGroups.map((group, idx) => (
+              <ActivityRequestGroup
+                key={group.requestId}
+                group={group}
+                eventConfig={EVENT_CONFIG}
+                defaultExpanded={idx === 0}
+                expandedTraceId={expandedTraceId}
+                onToggleTrace={setExpandedTraceId}
+              />
+            ))}
           </div>
         )}
       </div>
 
       {/* Footer Navigation */}
       <div className="p-3 bg-slate-900/60 border-t border-slate-800 flex items-center justify-between text-xs">
-        <span className="text-slate-500 text-[11px] font-mono">{events.length} live buffered</span>
+        <span className="text-slate-500 text-[11px] font-mono">{mergedLive.length} live buffered</span>
         <button
           onClick={() => {
             onClose();

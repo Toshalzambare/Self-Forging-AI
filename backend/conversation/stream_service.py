@@ -15,14 +15,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from agents.graph import build_graph
 from conversation.service import ConversationService
 from conversation.attachment_service import AttachmentService
-from conversation.sse_stream import format_sse
+from conversation.sse_stream import format_sse, RecordingEventQueue, build_persisted_forge_data
 from observability.events import (
     register_session_listener,
     unregister_session_listener,
+    set_request_context,
+    clear_request_context,
     AgentLifecycleEvent,
 )
 from registry.database import get_db
 from registry.models import Message
+from settings.models_router import get_user_selected_model
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +51,7 @@ async def stream_conversation_events(
     live lifecycle events and final response tokens over Server-Sent Events (SSE).
     Persists messages to PostgreSQL upon completion.
     """
-    queue: asyncio.Queue = asyncio.Queue()
+    queue = RecordingEventQueue()
     register_session_listener(conversation_id, queue)
     graph = get_agent_graph()
 
@@ -74,14 +77,16 @@ async def stream_conversation_events(
         att_list: List[Dict[str, Any]] = []
         remaining_budget = 32000
         for a in raw_attachments:
+            extracted = a.extracted_text.strip() if a.extracted_text else ""
             att_list.append({
                 "id": str(a.id),
                 "filename": a.filename,
                 "content_type": a.content_type,
                 "size_bytes": a.size_bytes,
+                "snippet": extracted[:2000] if extracted else "",
             })
-            if remaining_budget > 0 and a.extracted_text and a.extracted_text.strip():
-                snippet = a.extracted_text.strip()[:min(8000, remaining_budget)]
+            if remaining_budget > 0 and extracted:
+                snippet = extracted[:min(8000, remaining_budget)]
                 remaining_budget -= len(snippet)
                 doc_blocks.append(f"=== ATTACHED FILE: {a.filename} ===\n{snippet}\n=== END OF FILE ===")
 
@@ -105,6 +110,9 @@ async def stream_conversation_events(
         if not history_messages:
             history_messages = [HumanMessage(content=user_prompt)]
 
+    request_id = str(uuid.uuid4())
+    ctx_token = set_request_context(request_id, user_prompt[:140])
+
     # 2. Token callback for real-time streaming
     async def on_token_chunk(chunk: str):
         if chunk:
@@ -113,11 +121,12 @@ async def stream_conversation_events(
     initial_state = {
         "messages": history_messages,
         "task": user_prompt,
-        "model": (model or "").strip(),
+        "model": (model or get_user_selected_model(user_id) or "").strip(),
         "missing_capability": "",
         "generated_code": "",
         "generated_schema": {},
         "adversarial_tests": "",
+        "tool_arguments": {},
         "sandbox_results": "",
         "tests_passed": False,
         "repair_attempts": 0,
@@ -126,8 +135,10 @@ async def stream_conversation_events(
         "attachments": att_list,
         "user_id": str(user_id),
         "session_id": str(conversation_id),
+        "request_id": request_id,
         "is_registered": False,
         "registered_tool_id": "",
+        "registered_tool_name": "",
         "token_callback": on_token_chunk,
     }
 
@@ -147,34 +158,16 @@ async def stream_conversation_events(
                 last = messages[-1]
                 reply = last.content if hasattr(last, "content") else last.get("content", "")
 
-            # Compile forge data
-            forge_data = None
+            # Compile, persist assistant message first so disconnect during replay never drops reply
+            raw_forge_data = None
             for m in reversed(messages):
                 kwargs = getattr(m, "additional_kwargs", {}) or {}
                 if "forge_data" in kwargs:
-                    forge_data = kwargs["forge_data"]
+                    raw_forge_data = kwargs["forge_data"]
                     break
 
-            if not forge_data and final_state.get("generated_code"):
-                forge_data = {
-                    "is_tool_forged": True,
-                    "code": final_state.get("generated_code"),
-                    "schema": final_state.get("generated_schema"),
-                    "tests": final_state.get("adversarial_tests"),
-                    "sandbox_results": final_state.get("sandbox_results"),
-                    "tests_passed": final_state.get("tests_passed"),
-                    "repair_attempts": final_state.get("repair_attempts"),
-                    "tool_id": final_state.get("registered_tool_id"),
-                }
-            elif forge_data:
-                if "code" not in forge_data and final_state.get("generated_code"):
-                    forge_data["code"] = final_state.get("generated_code")
-                if "tests" not in forge_data and final_state.get("adversarial_tests"):
-                    forge_data["tests"] = final_state.get("adversarial_tests")
-                if "sandbox_results" not in forge_data and final_state.get("sandbox_results"):
-                    forge_data["sandbox_results"] = final_state.get("sandbox_results")
+            forge_data = build_persisted_forge_data(final_state, raw_forge_data, queue, att_list)
 
-            # Persist assistant message in DB
             async with get_db() as db_session:
                 saved_msg = await ConversationService.add_message(
                     db_session,
@@ -184,6 +177,14 @@ async def stream_conversation_events(
                     forge_data=forge_data,
                 )
                 msg_id = str(saved_msg.id)
+
+            # Fallback token streaming if reply was returned without streaming tokens
+            if reply and not queue.has_tokens:
+                words = reply.split(" ")
+                for idx, w in enumerate(words):
+                    piece = w if idx == len(words) - 1 else f"{w} "
+                    await queue.put({"type": "token", "payload": {"chunk": piece}})
+                    await asyncio.sleep(0.015)
 
             await queue.put({
                 "type": "done",
@@ -225,3 +226,4 @@ async def stream_conversation_events(
         unregister_session_listener(conversation_id, queue)
         if not pipeline_task.done():
             pipeline_task.cancel()
+        clear_request_context(ctx_token)

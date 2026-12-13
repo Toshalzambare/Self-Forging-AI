@@ -23,7 +23,7 @@ from auth.security import decode_access_token
 from storage import check_storage_connection
 from conversation import conversation_router, ConversationService, attachment_router, AttachmentService
 from observability import connection_manager, emit_agent_event, AgentLifecycleEvent
-from settings import settings_router
+from settings import settings_router, models_router, get_user_selected_model
 
 app = FastAPI(
     title=config.APP_NAME,
@@ -44,6 +44,7 @@ app.include_router(auth_router)
 app.include_router(conversation_router)
 app.include_router(attachment_router)
 app.include_router(settings_router)
+app.include_router(models_router)
 
 # Build the LangGraph once at startup
 graph = None
@@ -62,8 +63,9 @@ async def startup():
             print(f"[WARNING] CONFIG WARNING: {w}")
     else:
         print("Configuration loaded successfully.")
-    print(f"OmniRoute endpoint: {config.OMNIROUTE_BASE_URL}")
-    print(f"Default model: {config.OMNIROUTE_MODEL}")
+    mode_label = "Local Ollama" if config.USE_LOCAL_OLLAMA else "OmniRoute"
+    print(f"LLM Mode: {mode_label} ({config.active_llm_base_url()})")
+    print(f"Default model: {config.active_llm_model()}")
 
     # Run Alembic migrations automatically at startup
     try:
@@ -233,7 +235,7 @@ async def chat(req: ChatRequest, current_user: User = Depends(get_current_user))
     initial_state = {
         "messages": history_messages,
         "task": req.message,
-        "model": (req.model or "").strip(),
+        "model": (req.model or get_user_selected_model(str(current_user.id)) or "").strip(),
         "missing_capability": "",
         "generated_code": "",
         "generated_schema": {},

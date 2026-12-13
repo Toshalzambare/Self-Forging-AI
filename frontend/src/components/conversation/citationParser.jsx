@@ -9,18 +9,19 @@ import CitationBadge from './CitationBadge.jsx';
  *   [Tool: tool_name]
  *   [Doc: file_name.pdf]
  */
-const CITATION_REGEX = /(\[\[(tool|doc):([^\]]+)\]\]|\[(Tool|Doc):\s*([^\]]+)\])/gi;
+const CITATION_PATTERN = '(\\[\\[(tool|doc):([^\\]]+)\\]\\]|\\[(Tool|Doc):\\s*([^\\]]+)\\])';
 
 export function renderContentWithCitations(content, onCitationClick) {
   if (!content || typeof content !== 'string') return content || '';
 
+  const regex = new RegExp(CITATION_PATTERN, 'gi');
   const parts = [];
   let lastIndex = 0;
   let match;
 
-  while ((match = CITATION_REGEX.exec(content)) !== null) {
+  while ((match = regex.exec(content)) !== null) {
     const matchStart = match.index;
-    const matchEnd = CITATION_REGEX.lastIndex;
+    const matchEnd = regex.lastIndex;
 
     // Push preceding text chunk
     if (matchStart > lastIndex) {

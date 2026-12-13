@@ -41,6 +41,25 @@ class Config:
     LLM_REQUEST_TIMEOUT: int = _safe_int("LLM_REQUEST_TIMEOUT", 60)
     LLM_MAX_RETRIES: int = _safe_int("LLM_MAX_RETRIES", 3)
 
+    # Local Ollama Mode (when USE_LOCAL_OLLAMA=true, uses local Ollama instead of OmniRoute)
+    USE_LOCAL_OLLAMA: bool = os.getenv("USE_LOCAL_OLLAMA", "false").strip().lower() in ("true", "1", "yes", "on")
+    OLLAMA_BASE_URL: str = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434/v1")
+    OLLAMA_API_KEY: str = os.getenv("OLLAMA_API_KEY", "ollama")
+    OLLAMA_MODEL: str = os.getenv("OLLAMA_MODEL", "qwen2.5-coder:7b")
+    OLLAMA_TIMEOUT: int = _safe_int("OLLAMA_TIMEOUT", 120)
+
+    def active_llm_base_url(self) -> str:
+        return self.OLLAMA_BASE_URL if self.USE_LOCAL_OLLAMA else self.OMNIROUTE_BASE_URL
+
+    def active_llm_api_key(self) -> str:
+        return (self.OLLAMA_API_KEY or "ollama") if self.USE_LOCAL_OLLAMA else self.OMNIROUTE_API_KEY
+
+    def active_llm_model(self) -> str:
+        return self.OLLAMA_MODEL if self.USE_LOCAL_OLLAMA else self.OMNIROUTE_MODEL
+
+    def active_llm_timeout(self) -> int:
+        return self.OLLAMA_TIMEOUT if self.USE_LOCAL_OLLAMA else self.LLM_REQUEST_TIMEOUT
+
     # Autonomous Web Research & Documentation Retrieval
     SEARCH_PROVIDER: str = os.getenv("SEARCH_PROVIDER", "duckduckgo")
     SEARCH_MAX_RESULTS: int = _safe_int("SEARCH_MAX_RESULTS", 3)
@@ -122,10 +141,14 @@ class Config:
         for malformed in _MALFORMED_ENV_VARS:
             warnings.append(f"Malformed environment variable: {malformed}")
 
-        if not cls.OMNIROUTE_API_KEY:
-            warnings.append("OMNIROUTE_API_KEY is not set. LLM calls will fail.")
-        if not cls.OMNIROUTE_BASE_URL:
-            warnings.append("OMNIROUTE_BASE_URL is not set.")
+        if cls.USE_LOCAL_OLLAMA:
+            if not cls.OLLAMA_BASE_URL:
+                warnings.append("OLLAMA_BASE_URL is not set while USE_LOCAL_OLLAMA=true.")
+        else:
+            if not cls.OMNIROUTE_API_KEY:
+                warnings.append("OMNIROUTE_API_KEY is not set. LLM calls will fail.")
+            if not cls.OMNIROUTE_BASE_URL:
+                warnings.append("OMNIROUTE_BASE_URL is not set.")
         if not cls.POSTGRES_URL or "changeme" in cls.POSTGRES_URL:
             warnings.append("POSTGRES_URL uses default credentials - update before production use.")
         if cls.JWT_SECRET_KEY in (

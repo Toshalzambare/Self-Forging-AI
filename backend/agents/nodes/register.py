@@ -114,7 +114,15 @@ async def register_node(state: AgentState) -> dict:
                     event=AgentLifecycleEvent.TOOL_VERIFIED,
                     status="success",
                     summary=f"Tool '{tool_name}' verified and hot-swapped into dynamic MCP registry.",
-                    data={"tool_name": tool_name, "tool_id": str(tool.id)},
+                    data={
+                        "tool_name": tool_name,
+                        "tool_id": str(tool.id),
+                        "code": code,
+                        "tests": tests,
+                        "schema": schema if isinstance(schema, dict) else {},
+                        "logs": state.get("sandbox_results", ""),
+                        "thought": f"Tool '{tool_name}' passed sandbox verification and was hot-swapped into the live MCP registry. Preparing to execute it on your inputs.",
+                    },
                 )
             except Exception as emit_err:
                 logger.warning("Failed emitting TOOL_VERIFIED event for tool '%s': %s", tool_name, str(emit_err))
@@ -127,6 +135,7 @@ async def register_node(state: AgentState) -> dict:
         return {
             "is_registered": True,
             "registered_tool_id": tool.id,
+            "registered_tool_name": tool_name,
             "messages": [
                 {
                     "role": "assistant",

@@ -4,6 +4,7 @@ Formats, persists to PostgreSQL activity_logs, and broadcasts events over WebSoc
 """
 
 import asyncio
+import contextvars
 import json
 import logging
 from datetime import datetime, timezone
@@ -19,6 +20,28 @@ logger = logging.getLogger(__name__)
 
 # Active session streaming listener queues (e.g., SSE connections)
 _SESSION_LISTENERS: Dict[str, List[asyncio.Queue]] = {}
+_REQUEST_CONTEXT: contextvars.ContextVar[Optional[Dict[str, str]]] = contextvars.ContextVar(
+    "sfa_request_context", default=None
+)
+
+
+def set_request_context(request_id: str, prompt_preview: str = "") -> contextvars.Token:
+    """Bind request_id and prompt snippet to the current async execution context."""
+    return _REQUEST_CONTEXT.set({
+        "request_id": str(request_id),
+        "prompt_preview": (prompt_preview or "")[:140],
+    })
+
+
+def clear_request_context(token: Optional[contextvars.Token] = None) -> None:
+    """Clear request context after stream execution finishes (safe across async contexts)."""
+    try:
+        if token is not None:
+            _REQUEST_CONTEXT.reset(token)
+        else:
+            _REQUEST_CONTEXT.set(None)
+    except ValueError:
+        _REQUEST_CONTEXT.set(None)
 
 
 def register_session_listener(session_id: str, queue: asyncio.Queue) -> None:
@@ -62,7 +85,12 @@ async def emit_agent_event(
     try:
         event_name = event.value if isinstance(event, AgentLifecycleEvent) else str(event)
         now_iso = datetime.now(timezone.utc).isoformat()
-        extra_data = data or {}
+        ctx = _REQUEST_CONTEXT.get() or {}
+        extra_data = dict(data) if data else {}
+        if ctx.get("request_id") and "request_id" not in extra_data:
+            extra_data["request_id"] = ctx["request_id"]
+        if ctx.get("prompt_preview") and "prompt_preview" not in extra_data:
+            extra_data["prompt_preview"] = ctx["prompt_preview"]
 
         payload = {
             "type": "AGENT_LIFECYCLE_EVENT",
@@ -88,15 +116,16 @@ async def emit_agent_event(
             for q in list(_SESSION_LISTENERS[sid]):
                 try:
                     q.put_nowait({"type": "lifecycle", "payload": payload})
-                    if event_name == AgentLifecycleEvent.AGENT_THINKING.value:
+                    if event_name == AgentLifecycleEvent.AGENT_THINKING.value or extra_data.get("thought"):
                         thought_text = extra_data.get("thought") or summary
                         q.put_nowait({"type": "thinking", "payload": {"thought": thought_text}})
-                    elif event_name in (
+                    if event_name in (
                         AgentLifecycleEvent.FORGE_STARTED.value,
                         AgentLifecycleEvent.SANDBOX_TESTING.value,
                         AgentLifecycleEvent.TOOL_VERIFIED.value,
                         AgentLifecycleEvent.TOOL_FAILED.value,
                         AgentLifecycleEvent.REPAIR_ATTEMPT.value,
+                        AgentLifecycleEvent.TOOL_REUSED.value,
                     ):
                         q.put_nowait({"type": "activity", "payload": payload})
                 except Exception:

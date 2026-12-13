@@ -100,3 +100,75 @@ async def test_activity_event_dispatch_to_session_listener():
         assert "pytest stdout" in sse_str
     finally:
         unregister_session_listener(session_id, queue)
+
+
+@pytest.mark.asyncio
+async def test_recording_queue_and_persisted_forge_data():
+    """Verify RecordingEventQueue records thinking/tokens and builds full forge_data for DB reload."""
+    from conversation.sse_stream import RecordingEventQueue, build_persisted_forge_data
+    from agents.state import AgentState
+
+    # AgentState must explicitly declare token_callback so LangGraph does not strip it
+    assert "token_callback" in AgentState.__annotations__
+    assert "registered_tool_name" in AgentState.__annotations__
+
+    q = RecordingEventQueue()
+    q.put_nowait({"type": "thinking", "payload": {"thought": "Step 1: Designing tool"}})
+    await q.put({"type": "token", "payload": {"chunk": "Hello "}})
+
+    assert q.has_tokens is True
+    assert q.thoughts == ["Step 1: Designing tool"]
+
+    persisted = build_persisted_forge_data(
+        final_state={
+            "generated_code": "def execute(x: int) -> int: return x + 1",
+            "generated_schema": {"name": "inc"},
+            "adversarial_tests": "def test_inc(): assert True",
+            "sandbox_results": "1 passed",
+            "tests_passed": True,
+            "repair_attempts": 0,
+            "registered_tool_id": "uuid-1",
+            "registered_tool_name": "inc",
+        },
+        base_forge_data={"is_tool_forged": True, "tool_id": "uuid-1"},
+        queue=q,
+        attachments=[{"id": "a1", "filename": "data.csv", "snippet": "col1,col2\n1,2"}],
+    )
+
+    assert persisted["thinking_log"] == "Step 1: Designing tool"
+    assert persisted["tool_name"] == "inc"
+    assert "def execute" in persisted["code"]
+    assert persisted["attachments"][0]["filename"] == "data.csv"
+
+
+@pytest.mark.asyncio
+async def test_forge_thought_triggers_thinking_and_activity_events():
+    """Verify non-AGENT_THINKING events carrying a 'thought' also emit thinking + activity frames."""
+    session_id = f"test-sess-{uuid.uuid4().hex[:8]}"
+    queue = asyncio.Queue()
+    register_session_listener(session_id, queue)
+
+    try:
+        with patch("observability.events.connection_manager.broadcast_user", AsyncMock()), \
+             patch("observability.events.RegistryRepository.add_log", AsyncMock()):
+            await emit_agent_event(
+                user_id="user-123",
+                session_id=session_id,
+                event=AgentLifecycleEvent.FORGE_STARTED,
+                status="in_progress",
+                summary="Drafted code",
+                data={
+                    "tool_name": "loan_risk",
+                    "code": "def execute(): return 1",
+                    "thought": "Drafted Python logic for loan_risk.",
+                },
+            )
+
+        events_received = []
+        while not queue.empty():
+            events_received.append(queue.get_nowait())
+
+        types = {e["type"] for e in events_received}
+        assert {"lifecycle", "thinking", "activity"}.issubset(types)
+    finally:
+        unregister_session_listener(session_id, queue)
