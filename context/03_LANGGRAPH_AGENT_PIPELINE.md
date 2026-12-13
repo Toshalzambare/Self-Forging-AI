@@ -2,7 +2,7 @@
 
 ## 1. Overview of the State Machine
 
-The core intelligence and self-forging capabilities of the system are implemented as a cyclic state machine using **LangGraph** (`backend/agents/graph.py`). Unlike sequential or linear chains (e.g. LangChain SequentialChain), a cyclic graph allows the agent to iteratively loop between code generation, testing, error research, and code repair until the software artifact passes verification.
+The core intelligence and self-forging capabilities of the system are implemented as a cyclic state machine using **LangGraph** (`backend/agents/graph.py`). Unlike linear chains, a cyclic graph allows the agent to iteratively loop between code generation, testing, error research, and code repair until the software artifact passes adversarial verification.
 
 ---
 
@@ -13,12 +13,13 @@ All nodes in the graph communicate by reading and mutating a shared state dictio
 ```python
 class AgentState(TypedDict):
     # Conversational & Session Context
-    messages: list[Any]                 # Raw conversational message objects
+    messages: list[Any]                 # Raw conversational message objects (Human/AIMessage)
     task: str                           # Normalized task prompt
     user_id: Optional[str]              # Tenant user ID for multi-tenant isolation
     session_id: Optional[str]           # Active conversation or trace ID
     model: Optional[str]                # Dynamic model identifier (e.g. haiku, sonnet, gpt-4o)
     document_context: Optional[str]     # In-memory text extracted from attached files
+    attachments: Optional[list]         # Metadata list of user-attached documents
 
     # Forging & Code Generation State
     missing_capability: str             # Non-empty string if tool forging is needed
@@ -37,6 +38,11 @@ class AgentState(TypedDict):
     # Self-Repair State
     repair_attempts: int                # Counter tracking code repair iterations (max 3)
     test_repair_attempts: int           # Counter tracking test generation retries (max 2)
+
+    # Observability & Provenance State
+    thinking_log: Optional[list]        # Streamed internal reasoning steps
+    sandbox_logs: Optional[list]        # Live pytest stdout/stderr execution chunks
+    citation_markers: Optional[list]    # Embedded tool and document citations
 
     # Registration & Runtime Execution State
     is_registered: bool                 # Set to True once tool is persisted in PostgreSQL
@@ -61,70 +67,61 @@ class AgentState(TypedDict):
 
 ---
 
-### 3.2 Forge Node (`forge_node`) — Autonomous Tool Synthesizer
+### 3.2 Forge Node (`forge_node`) — Code Synthesis Engine
 * **Source File**: `backend/agents/nodes/forge.py`
-* **Purpose**: Synthesizes clean, secure Python code implementing the requested missing capability along with its corresponding JSON parameter schema.
+* **Purpose**: Generates high-performance, self-contained Python code implementing the missing capability.
 * **Key Mechanisms**:
-  1. **Autonomous Web Research Context**: If the user task references unfamiliar external APIs, complex math, or specific libraries, the `ResearchEngine` runs a background query and injects verified documentation snippets into the forge prompt.
-  2. **Standardized Entrypoint**: Strictly mandates the `def execute(**kwargs)` function signature:
-     ```python
-     def execute(n: int) -> int:
-         # Pure computational algorithm
-         ...
-         return result
-     ```
-  3. **Structured JSON Output**: Uses `extract_json_from_text` to extract both `python_code` and `parameters_schema`.
+  1. **Strict Interface Contract**: The code must define a single top-level `execute(...)` function with full Python type annotations.
+  2. **JSON Schema Extraction**: Simultaneously outputs a complete JSON Schema defining argument names, types, descriptions, and defaults.
+  3. **Web Documentation Grounding**: If parametric knowledge is insufficient, injects real-time documentation snippets retrieved by `backend/agents/research/search_client.py`.
+  4. **Document Attachment Grounding**: Injects extracted text from attached user files (`document_context`) to ground calculations in the user's specific data schema.
 
 ---
 
-### 3.3 Tester Node (`tester_node`) — Adversarial Edge-Case Generator
+### 3.3 Tester Node (`tester_node`) — Adversarial Test Generator
 * **Source File**: `backend/agents/nodes/tester.py`
-* **Purpose**: Generates an isolated Pytest file containing 3 to 5 edge-case tests designed ruthlessly to break the synthesized code before it ever touches production.
-* **Adversarial Rules**:
-  * Tests boundary conditions (e.g. $N=0$, negative numbers, very large values).
-  * Tests type deviations (strings passed to numeric functions, floating point inputs).
-  * Imports the code as a module: `from generated_tool import execute`.
-  * **Strict Isolation**: Allowed to import *only* `pytest`, `generated_tool`, and safe computational libraries (`math`, `re`, `json`, `datetime`, `decimal`, `statistics`). Banned from importing `os`, `sys`, `socket`, `subprocess`, or file I/O modules.
+* **Purpose**: Writes an adversarial, comprehensive Pytest test suite (3–5 tests) designed to break the newly generated code.
+* **Key Mechanisms**:
+  1. **Edge Case Injection**: Generates tests for nominal values, boundary conditions ($0$, negative numbers, empty strings, max integer values), and invalid types.
+  2. **Self-Repair Loop for Tests**: If the LLM generates a test file without valid `def test_*` functions or with syntax errors, `tester_node` automatically retries up to 2 times before rejecting the synthesis.
 
 ---
 
-### 3.4 Verify Node (`verify_node`) — The Sandbox Gate
-* **Source File**: `backend/agents/graph.py`
-* **Purpose**: Executes the adversarial test suite against the forged code inside an isolated Docker sandbox.
-* **Three-Step Verification Pipeline**:
-  1. **AST Static Security Check**: Runs `check_security(code)` and `check_security(tests)`. Rejects any code with banned imports or dangerous AST nodes before starting a container.
-  2. **Test Function Validation**: Ensures the test string contains at least one runnable pytest function (`def test_*`).
-  3. **Containerized Execution**: Invokes `execute_in_sandbox()` via `asyncio.to_thread()`, spinning up an isolated container from `sfa-sandbox:latest` with `/workspace` mounted.
-  4. **Error Classification**: Distinguishes between **Infrastructure Errors** (Docker daemon down, out of disk) and **Code Failures** (AssertionError, ValueError). Infrastructure errors abort immediately (`end_failure`) to prevent wasting LLM tokens on broken hosts.
+### 3.4 Verify Node (`verify_node`) — Dual-Gate Sandbox Execution
+* **Source File**: `backend/agents/nodes/verify.py`
+* **Purpose**: Executes the code and test suite in an isolated environment.
+* **Key Mechanisms**:
+  1. **Gate 1 (AST Static Security Profiler)**: Parses the Python Abstract Syntax Tree (`backend/sandbox/profiler.py`). Blocks banned modules (`os`, `sys`, `socket`, `subprocess`) and dunder exploitation (`__subclasses__`).
+  2. **Gate 2 (Sandbox Pytest Runner)**: Spawns the pre-cached Docker container (`sfa-sandbox:latest`) or isolated subprocess runner. Runs pytest with network disabled (`network_mode="none"`), 512MB RAM, and 60-second execution timeout. Captures stdout/stderr traces.
 
 ---
 
-### 3.5 Repair Node (`repair_node`) — Autonomous Bug Doctor
+### 3.5 Repair Node (`repair_node`) — Autonomous Self-Healing
 * **Source File**: `backend/agents/nodes/repair.py`
-* **Purpose**: If adversarial tests fail, the repair node analyzes the Pytest failure trace and autonomously generates a patched version of the code.
+* **Purpose**: If sandbox testing fails (exit code $\neq 0$), diagnoses the failure trace and rewrites the code to fix the defect.
 * **Key Mechanisms**:
-  1. **Stack Trace Web Research**: Calls `ResearchEngine.research_error(errors, code)`. If the error is a known library quirk or algorithmic failure, DuckDuckGo searches retrieve diagnostic advice.
-  2. **Signature Preservation**: Strictly instructs the LLM to preserve the original `def execute()` parameter signature so existing callers and schemas remain compatible.
-  3. **Loop Bounding**: Limits repairs to a maximum of 3 iterations. If the code still fails after 3 repair attempts, the pipeline halts gracefully.
+  1. **Trace Analysis**: Extracts the exact traceback, assertion failure, or type mismatch from `sandbox_results`.
+  2. **Targeted Web Research**: If the error indicates an unfamiliar library API or syntax error, queries the web research engine for official documentation.
+  3. **Bounded Retries**: Allows up to 3 repair iterations. If all 3 fail, exits cleanly with an observable failure log, never hanging the user request.
 
 ---
 
-### 3.6 Register Node (`register_node`) — Dynamic MCP Hot-Swapping
+### 3.6 Register Node (`register_node`) — MCP Hot-Swapping & Persistence
 * **Source File**: `backend/agents/nodes/register.py`
-* **Purpose**: Persists verified tools and immediately exposes them to the active agent environment without server restarts.
+* **Purpose**: Once code passes all adversarial tests, persists the tool in PostgreSQL and hot-swaps it into active memory.
 * **Key Mechanisms**:
-  1. **Database Persistence**: Writes tool metadata (`name`, `description`, `code`, `schema_json`, `tests_code`, `gate_score=0.90`) to PostgreSQL 16.
-  2. **In-Memory Dynamic Hot-Swapping**: Calls `dynamic_mcp_registry.register_dynamic_tool()`:
-     * Compiles the code using `compile(code, f"<dynamic_{name}>", "exec")`.
-     * Caches the executable function in memory under `_user_registries[user_id][tool_id]`.
-  3. **Graph Loopback**: Routes back to `core_node` with `is_registered=True` so the newly forged tool can immediately execute to satisfy the user's initiating prompt.
+  1. **Database Persistence**: Stores tool name, description, execute code, JSON schema, test suite, and author `user_id`.
+  2. **In-Memory Hot-Swapping**: Registers the compiled callable into `DynamicMcpRegistry`. The agent can invoke the tool in the immediate next turn without restarting the backend.
 
 ---
 
-### 3.7 Runtime Execution Helper (`handle_runtime_execution`)
+### 3.7 Runtime Execution & Conversational Polish (`runtime_exec.py`)
 * **Source File**: `backend/agents/nodes/runtime_exec.py`
-* **Purpose**: Executes the newly forged or reused tool to formulate the final grounded natural language answer.
-* **Three-Step Execution**:
-  1. **Argument Extraction**: Uses `extract_tool_arguments()` grounded in the tool's JSON schema to infer exact keyword arguments from the user's prompt.
-  2. **Timeout-Guarded Invocation**: Invokes `execute_tool()` with a 15-second execution timeout. Supports both synchronous and asynchronous functions.
-  3. **Grounded Response Formulation**: Feeds the real computed execution result into the LLM system prompt to generate a concise, human-friendly explanation containing the exact mathematical or algorithmic output.
+* **Purpose**: Executes the registered tool with user-supplied arguments and synthesizes a polished, warm conversational response.
+* **Key Mechanisms**:
+  1. **Sandboxed Invocation**: Invokes the compiled tool inside `isolated_runner.py` with AST checks and parameter validation.
+  2. **Conversational Synthesis Policy**: Formats the final answer in warm, accessible prose. Strictly eliminates raw Python code dumps, mathematical derivations, or JSON schemas from the main chat bubble.
+  3. **Interactive Citation Badges**: Automatically embeds structured citation markers:
+     - `[[tool:<tool_name>]]` for dynamically invoked tools.
+     - `[[doc:<filename>]]` for referenced user documents.
+  4. **Token-by-Token Streaming Callback**: Feeds tokens incrementally to `stream_service.py` using `active_llm.astream()` for word-by-word streaming in the browser.

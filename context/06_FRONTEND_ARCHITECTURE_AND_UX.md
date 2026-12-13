@@ -2,19 +2,13 @@
 
 ## 1. Frontend Technology Stack & Aesthetic Philosophy
 
-The client interface is built as a responsive Single Page Application (SPA):
+The client interface is built as a high-performance, responsive Single Page Application (SPA):
 * **Framework**: React 19 (Hooks, Concurrent Mode)
 * **Build Tool**: Vite 6 (sub-second HMR, optimized asset chunking)
-* **Styling**: Tailwind CSS with custom design tokens
+* **Styling**: Tailwind CSS with custom glassmorphic design tokens
 * **Typography & Icons**: Inter Font & Google Material Symbols Outlined
-* **Audio & Visual Feedback**: Canvas Confetti for verified tool forge celebrations
-* **HTTP & WebSocket Client**: Centralized `api.js` client with automatic silent token refresh
-
-### Design Aesthetics: Dark Glassmorphism
-The interface implements a cohesive dark glassmorphic design system:
-* Curated HSL color palette avoiding plain RGB primitives: deep obsidian backgrounds (`#0B0F17`), translucent surface cards (`bg-surface-container-low/70` with `backdrop-blur-md`), and emerald/indigo accent highlights.
-* Subtle micro-animations on hover, active states, and drawer transitions.
-* **Full Mobile Responsiveness**: Gracefully scales from mobile screens (320px) to ultra-wide displays without horizontal scrollbars or clipping.
+* **Streaming Protocol**: Server-Sent Events (SSE) word-by-word streaming with auto-reconnection and token refresh
+* **Zero-Lag Architecture**: React.memo component isolation preventing unneeded re-renders during high-frequency token generation
 * **Strict Code Quality Rule**: Every frontend file is strictly modularized to remain **under 250 lines of code**.
 
 ---
@@ -26,25 +20,44 @@ frontend/src/
 ├── App.jsx                     # Master application shell, router, and modal providers
 ├── config.js                   # Environment configuration (VITE_API_BASE_URL, DEFAULT_MODEL)
 ├── utils/
-│   └── api.js                  # Centralized fetch wrapper, token refresh interceptor, auth helpers
+│   ├── api.js                  # Centralized fetch wrapper, token refresh interceptor, auth helpers
+│   ├── sseClient.js            # Modular SSE stream client with auth header & silent token refresh
+│   └── useActivityWebSocket.js # Resilient WebSocket hook for real-time background logs
 ├── components/
 │   ├── Header.jsx              # Navigation header, model indicator, activity toggle, user profile
 │   ├── Toast.jsx               # Non-blocking floating status notification
 │   ├── CodeModal.jsx           # Monospace code viewer for inspecting synthesized tool scripts
 │   ├── ModelModal.jsx          # Custom model text input & quick preset selector
-│   ├── ActivityDrawer.jsx      # Slide-out drawer showing real-time agent reasoning steps
+│   ├── ActivityDrawer.jsx      # Multi-tab developer workbench container (<250 lines)
 │   ├── LogTraceModal.jsx       # Deep execution trace inspector for audit logs
+│   ├── activity/
+│   │   ├── ActivityCodeTab.jsx    # Tab for synthesized Python code, schemas, and pytest suites
+│   │   └── ActivitySandboxTab.jsx # Dark terminal console rendering live pytest stdout/stderr
+│   ├── tools/
+│   │   ├── ToolCard.jsx           # Per-tool card with metrics and status toggle
+│   │   ├── ToolDetailModal.jsx    # Inspection modal for tool code and schemas
+│   │   ├── ImportToolModal.jsx    # Portable .sfatool import modal with security verification
+│   │   ├── ToolMetricsBadge.jsx   # Visual badge for Dual-Gate score and reuse count
+│   │   └── McpGatewayModal.jsx    # External MCP Gateway connection instructions & client configs
+│   ├── settings/
+│   │   ├── ProviderConfigCard.jsx # LLM provider cards (OpenAI, Anthropic, Ollama, Groq)
+│   │   ├── SandboxConfigCard.jsx  # Docker sandbox limits (memory, timeout, image)
+│   │   └── ProfileConfigCard.jsx  # User profile and password management
 │   └── conversation/
-│       ├── ConversationSidebar.jsx     # Collapsible ChatGPT-style conversation drawer
-│       ├── ConversationItem.jsx        # Pinned & unpinned conversation list item with actions
-│       ├── ChatArea.jsx                # Scrollable message feed and empty-state starters
-│       ├── ChatMessage.jsx             # Markdown message bubble with tool execution badge
-│       ├── ChatInput.jsx               # Textarea, file attachment trigger, and send button
-│       ├── ForgeStateBanner.jsx        # Animated status bar (detecting -> forging -> testing -> verified)
-│       ├── CodeArtifactCard.jsx        # Expandable code widget embedded within assistant replies
-│       ├── EmptyChatStarters.jsx       # Quick starter suggestions for new users
-│       ├── useConversationManager.js   # Master conversation state and chat orchestrator
-│       ├── conversationCrud.js         # REST operations for conversation management
+│       ├── ConversationSidebar.jsx       # Collapsible ChatGPT-style conversation drawer
+│       ├── ConversationItem.jsx          # Memoized conversation list item with actions
+│       ├── ChatArea.jsx                  # Scrollable message feed and empty-state starters
+│       ├── ChatMessage.jsx               # Memoized markdown message bubble with streaming cursor
+│       ├── ThinkingBlock.jsx             # Collapsible thinking accordion with live elapsed timer
+│       ├── CitationBadge.jsx             # Clickable pill badge for cited tools and documents
+│       ├── CitationModal.jsx             # Source inspector modal previewing tool code/doc snippets
+│       ├── citationParser.jsx            # Parser converting [[tool:...]] markers to components
+│       ├── ChatInput.jsx                 # Textarea, file attachment trigger, and send button
+│       ├── ForgeStateBanner.jsx          # Animated status bar (detecting -> forging -> testing)
+│       ├── EmptyChatStarters.jsx         # Quick starter suggestions for new users
+│       ├── useConversationManager.js     # Master conversation state orchestrator
+│       ├── useStreamSender.js            # Decoupled streaming executor managing SSE events
+│       ├── conversationCrud.js           # REST operations for conversation management
 │       └── useConversationAttachments.js # Drag-and-drop S3 file upload hook
 └── pages/
     ├── LoginPage.jsx           # Sign-in and sign-up with password validation & Google OAuth
@@ -56,47 +69,29 @@ frontend/src/
 
 ---
 
-## 3. Core State Management & Custom Hooks
+## 3. Core UX Innovations (Phases 8 & 9)
 
-### 3.1 Conversation Orchestrator (`useConversationManager.js`)
-* **Auto-Creation**: If a user submits a prompt with no active conversation selected, a new conversation is automatically created in the background, titled using the first 36 characters of the user prompt.
-* **Optimistic Rendering**: The user prompt and an animated AI loading placeholder are immediately appended to the message array for zero perceived latency.
-* **Model Injection**: Reads the user's selected model (from React state or `localStorage.getItem('sfa_selected_model')`) and bundles it in the `/api/chat` payload.
-* **Forge State Animation**: Detects `is_tool_forged` in the response and drives the visual `ForgeStateBanner` progression (`detecting` $\to$ `forging` $\to$ `testing` $\to$ `verified`), triggering celebratory confetti when tests pass.
+### 3.1 Real-Time Token Streaming & Animated Typing Cursor
+* **Word-by-Word Rendering**: The chat bubble renders tokens incrementally as they arrive from `/api/conversations/{id}/stream`.
+* **Animated Cursor**: An active blinking cursor (`animate-pulse`) indicates live generation and disappears automatically when the `done` event is received.
+* **Smart Auto-Scrolling**: The chat feed tracks scroll position. If the user is near the bottom, it auto-scrolls down as new words arrive; if the user scrolls up to review prior messages, it cleanly detaches without frustrating jumpiness.
 
----
+### 3.2 Collapsible Thinking Process Accordion (`ThinkingBlock.jsx`)
+* **Real-Time Reasoning Stream**: When the agent evaluates user intent or formulates code generation, internal thoughts stream into a subtle indigo box at the top of the message bubble.
+* **Elapsed Live Timer**: Displays active reasoning duration: `Thinking... (1.4s)` during execution, switching to `Thought for 2.3s` upon completion.
+* **Clean Auto-Collapse**: Automatically folds once the final conversational response starts, keeping the chat clean while remaining 1-click expandable.
 
-### 3.2 Real-Time WebSocket Telemetry (`useActivityWebSocket.js`)
-Connects to `ws://localhost:8000/ws/activity?token={access_token}`:
-* **Resilient Connection Lifecycle**: Automatically re-establishes connection using exponential backoff (1s, 2s, 4s, 8s up to 30s) if the backend restarts.
-* **Heartbeat Keepalive**: Transmits periodic ping frames to prevent corporate firewall timeouts.
-* **Clean Cleanup**: Closes sockets cleanly on component unmount to eliminate memory leaks.
-* **State Updates**: Ingests incoming agent lifecycle events and streams them directly into the slide-out **Activity Drawer**, allowing users to watch the agent think, forge code, and run tests in real time.
+### 3.3 Multi-Tab Activity Drawer Workbench
+Instead of dumping code and test traces into the chat bubble, technical artifacts are routed into dedicated tabs:
+1. **Timeline Tab**: Real-time chronological lifecycle events with color-coded status badges.
+2. **Forged Code Tab (`ActivityCodeTab.jsx`)**: Tabbed viewer for synthesized Python code, JSON schemas, and adversarial pytest suites with 1-click clipboard copy.
+3. **Sandbox Console Tab (`ActivitySandboxTab.jsx`)**: Dark terminal emulator rendering live pytest `stdout`, `stderr`, pass/fail counters, execution duration, and exit codes.
 
----
+### 3.4 Interactive In-Chat Citations (`CitationBadge.jsx` & `CitationModal.jsx`)
+* Synthesized responses contain structured citation markers: `[[tool:<name>]]` and `[[doc:<filename>]]`.
+* The parser converts these markers into interactive pill badges.
+* Tapping a citation slides open the **CitationModal**, previewing the tool's source code, schema, and author or the referenced document excerpt.
 
-### 3.3 Document Attachments (`useConversationAttachments.js`)
-* Supports multi-file drag-and-drop and native file picking.
-* Validates file size (25MB cap) and file extensions (PDF, CSV, JSON, TXT, PY, MD).
-* Streams the binary data to `/api/conversations/{id}/attachments` via `multipart/form-data`.
-* Displays interactive attachment chips above the chat input with one-click deletion.
-
----
-
-## 4. Key Interactive Modals & UX Innovations
-
-### 4.1 Custom Model Selection (`ModelModal.jsx`)
-Users can easily switch intelligence models without touching configuration files:
-* **Custom Input Field**: A text input allowing the user to type **any arbitrary model string** (e.g. `claude-3-5-haiku-20241022`, `gpt-4o`, `deepseek-chat`, or `auto`).
-* **One-Click Presets**: Quick-select chips for OmniRoute Auto, Claude 3.5 Haiku, Claude 3.7 Sonnet, GPT-4o, and DeepSeek V3.
-* **Instant Persistence**: Automatically saves the selection to `localStorage` (`sfa_selected_model`) so page reloads retain the preferred model.
-
-### 4.2 Tool Code Inspector (`CodeModal.jsx`)
-When an assistant response indicates that a tool was synthesized or reused:
-* A sleek "View Tool Code" chip appears inside the message bubble.
-* Clicking opens `CodeModal`, presenting the raw, verified Python script with syntax highlighting, parameter schemas, and a one-click copy button.
-
-### 4.3 Deep Trace Inspector (`LogTraceModal.jsx`)
-Accessible via the **Activity Logs** page or the direct log shortcut in the conversation header:
-* Shows complete audit logs for every forge, test, and repair attempt.
-* Displays the initiating prompt, the generated code, the adversarial test suite, and the exact stdout/stderr logs produced by the Docker sandbox.
+### 3.5 Zero-Lag Frontend Performance Tuning
+* **Component Memoization**: `ChatMessage` and `ConversationItem` are wrapped in `React.memo` with targeted equality comparators (`id`, `content`, `isStreaming`, `thinking`).
+* **Frame-Rate Guarantee**: Prevents re-rendering historical chat messages during high-frequency token generation, maintaining a solid 60fps even with long chat histories.

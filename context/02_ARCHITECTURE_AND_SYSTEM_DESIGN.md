@@ -2,31 +2,31 @@
 
 ## 1. High-Level System Architecture
 
-The Self-Forging AI platform consists of six distinct, decoupled architectural tiers:
-1. **Presentation Tier (React 19 + Vite)**: Glassmorphic, mobile-responsive SPA with real-time WebSocket telemetry.
-2. **API & Orchestration Gateway (FastAPI)**: Async REST endpoints, JWT/OAuth authentication, and session handling.
-3. **Agent State Machine (LangGraph)**: Cyclic multi-agent graph directing tool detection, code generation, testing, and self-repair.
-4. **Isolated Execution Sandbox (Docker Engine)**: Ephemeral, unprivileged Linux containers enforcing resource limits and security boundaries.
-5. **Persistence & Cache Tier (PostgreSQL 16 + In-Memory Registry)**: Multi-tenant relational storage with on-demand Python bytecode hot-swapping.
+The Self-Forging AI platform consists of six decoupled architectural tiers:
+1. **Presentation Tier (React 19 + Vite)**: Glassmorphic, zero-lag SPA featuring token-by-token SSE streaming, a live Thinking Process accordion, an interactive multi-tab Activity Drawer (Timeline, Forged Code, Sandbox Console), and clickable inline citations.
+2. **API & Orchestration Gateway (FastAPI)**: Async REST endpoints, dual-token JWT authentication with replay defense, Server-Sent Events (SSE) streaming, WebSocket lifecycle broadcasting, and the official Model Context Protocol (MCP) gateway.
+3. **Agent State Machine (LangGraph)**: Cyclic multi-agent graph directing tool detection, autonomous web research, code generation, adversarial testing, AST validation, and self-repair.
+4. **Isolated Execution Sandbox (Docker Engine & Subprocess Sandbox)**: Ephemeral Linux containers and isolated sub-process runners enforcing CPU/memory quotas, execution timeouts, and AST profiler safety boundaries.
+5. **Persistence & Cache Tier (PostgreSQL 16 + In-Memory Registry)**: Multi-tenant relational storage with on-demand Python bytecode hot-swapping via `DynamicMcpRegistry`.
 6. **Object Storage Tier (MinIO S3)**: Distributed S3-compatible storage for user attachments and zipped tool archives.
 
 ```
-                           ┌─────────────────────────────────────────┐
-                           │      Client Frontend (React 19 + Vite)  │
-                           │  - Conversation Chat & Markdown Stream  │
-                           │  - Real-Time WebSocket Activity Drawer   │
-                           │  - Tool Registry & .sfatool Marketplace │
-                           │  - Dynamic Model Selector (Haiku, etc.) │
-                           └──────────────────┬──────────────────────┘
-                                              │ HTTP / WS
+                           ┌──────────────────────────────────────────────┐
+                           │      Client Frontend (React 19 + Vite)       │
+                           │  - Word-by-Word SSE Chat & Markdown Cursor   │
+                           │  - Live Thinking Process Accordion & Timer   │
+                           │  - Multi-Tab Activity Drawer (Code & Sandbox)│
+                           │  - Clickable In-Chat Citations & Modal       │
+                           └──────────────────┬───────────────────────────┘
+                                              │ HTTP / SSE / WS
                                               ▼
-                           ┌─────────────────────────────────────────┐
-                           │      FastAPI Backend Gateway (Port 8000)│
-                           │  - JWT Dual-Token & OAuth2 Auth        │
-                           │  - Multi-Tenant Row-Level Scoping      │
-                           │  - Document Extractor (PDF/CSV/JSON)    │
-                           │  - WebSocket Lifecycle Broadcaster      │
-                           └──────────────────┬──────────────────────┘
+                           ┌──────────────────────────────────────────────┐
+                           │      FastAPI Backend Gateway (Port 8000)     │
+                           │  - Dual-Token JWT & Google OAuth2 Auth       │
+                           │  - SSE Token Stream (/api/conversations/.../stream)
+                           │  - WebSocket Telemetry (/ws/logs/{user_id})  │
+                           │  - External MCP Gateway (/api/mcp/sse, /messages)
+                           └──────────────────┬───────────────────────────┘
                                               │
                       ┌───────────────────────┴────────────────────────┐
                       ▼                                                ▼
@@ -44,11 +44,11 @@ The Self-Forging AI platform consists of six distinct, decoupled architectural t
          ┌────────────┴────────────┐
          ▼                         ▼
 ┌─────────────────────────┐  ┌─────────────────────────────────────────┐
-│ Isolated Docker Sandbox │  │ External LLM Routing Mesh               │
-│ - Base: sfa-sandbox     │  │ - OmniRoute Proxy Gateway (Port 20128)  │
-│ - Strict AST Profiler   │  │ - Anthropic (Claude 3.5 Haiku / Sonnet) │
-│ - 512MB RAM, 60s timeout│  │ - OpenAI (GPT-4o) / DeepSeek V3 / Groq  │
-│ - Network: "none"       │  │ - Autonomous Web Research (DuckDuckGo)  │
+│ Isolated Python Sandbox │  │ External Connectivity Mesh              │
+│ - sfa-sandbox Docker    │  │ - OmniRoute Proxy Gateway (Port 20128)  │
+│ - Isolated Subprocess   │  │ - Anthropic / OpenAI / DeepSeek LLMs   │
+│ - Strict AST Profiler   │  │ - DuckDuckGo Web Research Engine        │
+│ - 512MB RAM, 60s timeout│  │ - Claude Desktop / Cursor MCP Clients   │
 └─────────────────────────┘  └─────────────────────────────────────────┘
 ```
 
@@ -56,8 +56,45 @@ The Self-Forging AI platform consists of six distinct, decoupled architectural t
 
 ## 2. End-to-End Execution Lifecycles
 
-### 2.1 Cold Tool Synthesis Flow (New Capability Needed)
-When the user submits a task requiring computational, algorithmic, or data transformations not present in the registry:
+### 2.1 Real-Time Streaming & Thinking Lifecycle (Phase 8 & 9)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor User as User (Browser)
+    participant Client as SSE Client (fetchSSE)
+    participant Stream as Stream Service
+    participant Graph as LangGraph Agent
+    participant LLM as Active LLM (astream)
+    participant DB as PostgreSQL 16
+
+    User->>Client: Send Message ("Calculate 35th Fibonacci")
+    Client->>Stream: POST /api/conversations/{id}/stream
+    Stream-->>Client: event: lifecycle (AGENT_THINKING)
+    Stream->>Graph: Execute Graph Pipeline
+    Graph-->>Stream: emit_thinking("Analyzing math requirements...")
+    Stream-->>Client: event: thinking (data: {"thought": "..."})
+    Note over Client: Renders ThinkingBlock Accordion (with live elapsed timer)
+    
+    Graph->>Graph: Forge, Test & Verify Tool
+    Graph-->>Stream: emit_activity("code_preview", code, schema)
+    Stream-->>Client: event: activity (data: {"type": "code_preview", ...})
+    Note over Client: Populates Activity Drawer ("Forged Code" & "Sandbox Console")
+
+    Graph->>LLM: astream(final_grounding_prompt)
+    loop Token Generation
+        LLM-->>Stream: token chunk ("The", " 35th", " Fibonacci", ...)
+        Stream-->>Client: event: token (data: {"text": "..."})
+        Note over Client: Markdown word-by-word streaming with typing cursor
+    end
+
+    Stream->>DB: Persist assistant message + forge_data + thinking_log
+    Stream-->>Client: event: done (data: {message_id, forge_data})
+```
+
+---
+
+### 2.2 Cold Tool Synthesis Flow (New Capability Needed)
 
 ```mermaid
 sequenceDiagram
@@ -73,31 +110,29 @@ sequenceDiagram
     participant MCP as Dynamic MCP Registry
     participant Exec as Runtime Executor
 
-    User->>Core: "Calculate the 35th Fibonacci number"
+    User->>Core: "Calculate compound interest for $10,000 at 7% over 10 years"
     Core->>Search: Query user tool registry
     Search-->>Core: No match found (Score < 0.65)
-    Core->>Forge: Tool needed: missing_capability="calculate_fibonacci"
+    Core->>Forge: Tool needed: missing_capability="compound_interest_calculator"
     opt External Research Required
-        Forge->>Research: Query technical docs & API specifications
-        Research-->>Forge: Return code patterns & edge cases
+        Forge->>Research: Search documentation & code examples
+        Research-->>Forge: Injected API context
     end
-    Forge->>Tester: Synthesized Python script (def execute(n: int))
-    Tester->>Verify: 3-5 Adversarial Edge-Case Pytest functions
-    Verify->>Verify: Pass 1: AST Static Security Profiler check
-    Verify->>Verify: Pass 2: Docker Container ephemeral execution
-    Verify-->>Register: Tests PASSED (0 regressions, 0 security errors)
-    Register->>Register: Persist tool record into PostgreSQL 16
-    Register->>MCP: Hot-swap compiled callable into memory cache
-    Register->>Core: Tool active (registered_tool_id="calculate_fibonacci")
-    Core->>Exec: Extract arguments from prompt & invoke execute(n=35)
-    Exec-->>Core: Tool execution result: 9,227,465
-    Core-->>User: Final grounded natural language answer
+    Forge->>Forge: Synthesize execute() code and JSON Schema
+    Forge->>Tester: Send code
+    Tester->>Tester: Generate 3-5 adversarial pytest test cases
+    Tester->>Verify: Send code + tests
+    Verify->>Verify: Gate 1: AST Security Profiler scan
+    Verify->>Verify: Gate 2: Sandbox container pytest execution
+    Verify-->>Register: Tests passed (exit code 0)
+    Register->>MCP: Hot-swap into memory & persist to PostgreSQL
+    Register->>Exec: Execute with user arguments
+    Exec-->>User: Conversational response + clickable citation [[tool:compound_interest]]
 ```
 
 ---
 
-### 2.2 Fast-Path Tool Reuse Flow (Novel Dual-Gate Admission)
-When the user subsequently requests an operation matching an existing tool (e.g., *"Now calculate the 45th Fibonacci number"*):
+### 2.3 Fast-Path Tool Reuse Flow (Dual-Gate Qualification)
 
 ```mermaid
 sequenceDiagram
@@ -105,95 +140,59 @@ sequenceDiagram
     actor User as User (Client UI)
     participant Core as Core Node
     participant Search as Hybrid Tool Searcher
-    participant Gate1 as Gate 1: Semantic & AST Profiler
-    participant Gate2 as Gate 2: Sandbox Regression
-    participant MCP as Dynamic MCP Registry
+    participant Gate as Dual-Gate Admission Engine
     participant Exec as Runtime Executor
 
-    User->>Core: "Now calculate the 45th Fibonacci number"
-    Core->>Search: Hybrid Search (Intent + Structure + Reliability)
-    Search-->>Core: Match found: 'calculate_fibonacci' (Score: 0.94)
-    Note over Core,Gate1: Dual-Gate Re-Evaluation Commences
-    Core->>Gate1: Evaluate schema compatibility & AST security
-    Gate1-->>Core: Gate 1 Admitted (Valid parameters, 0 banned modules)
-    Core->>Gate2: Run cached adversarial regression tests in sandbox
-    Gate2-->>Core: Gate 2 Admitted (Pytest suite passed)
-    Note over Core,MCP: Tool Qualified for Runtime Reuse
-    Core->>MCP: Retrieve compiled in-memory callable
-    Core->>Exec: Extract parameters: {"n": 45} & execute callable
-    Exec-->>Core: Result: 1,134,903,170 (Latency: < 50ms)
-    Core-->>User: Grounded answer delivered (4000x speedup vs cold forge)
+    User->>Core: "Calculate compound interest for $25,000 at 5% over 5 years"
+    Core->>Search: Execute 3-Signal Hybrid Search
+    Search-->>Core: Match: CompoundInterestTool (Score = 0.94)
+    Core->>Gate: Evaluate tool reuse against task context
+    Gate->>Gate: Gate 1: AST Security & Argument Schema Fit
+    Gate->>Gate: Gate 2: Lightweight Sandbox Regression Check
+    Gate-->>Core: Tool qualified (Score = 1.0)
+    Core->>Exec: Invoke compiled callable from DynamicMcpRegistry
+    Exec-->>User: Sub-second conversational answer (<50ms execution)
 ```
 
 ---
 
-### 2.3 The Self-Repair Loop Flow
-If the generated tool fails adversarial sandbox verification:
+### 2.4 External Model Context Protocol (MCP) Gateway Flow
 
 ```mermaid
-stateDiagram-v2
-    [*] --> ForgeNode: Synthesize Initial Code
-    ForgeNode --> TesterNode: Generate Adversarial Tests
-    TesterNode --> VerifyNode: Execute in Sandbox
+sequenceDiagram
+    autonumber
+    actor Client as External Client (Claude Desktop / Cursor)
+    participant Gateway as MCP Gateway Router (/api/mcp)
+    participant Session as McpSessionManager
+    participant Registry as DynamicMcpRegistry
+    participant Sandbox as Isolated Subprocess Runner
+
+    Client->>Gateway: GET /api/mcp/sse?token=<jwt_access_token>
+    Gateway->>Gateway: Authenticate user_id via JWT
+    Gateway->>Session: Register active session queue
+    Gateway-->>Client: event: endpoint (data: /api/mcp/messages?session_id=...)
     
-    state VerifyNode {
-        [*] --> ASTCheck
-        ASTCheck --> DockerRun: Security Passed
-        ASTCheck --> SecurityViolation: Banned Import/Call
-        DockerRun --> PytestPassed: Exit Code 0
-        DockerRun --> PytestFailed: AssertionError/Exception
-    }
-
-    VerifyNode --> RegisterNode: All Tests Passed
-    VerifyNode --> RepairNode: Pytest Failed (Attempts < 3)
-    VerifyNode --> TesterNode: Test Security Rejected (Attempts < 2)
-    VerifyNode --> EndFailure: Infra Error or Max Attempts Exceeded
-
-    state RepairNode {
-        [*] --> ErrorDiagnosis
-        ErrorDiagnosis --> WebResearch: Query DuckDuckGo for StackTrace
-        WebResearch --> PatchSynthesis: Synthesize Fix
-        PatchSynthesis --> [*]
-    }
-
-    RepairNode --> VerifyNode: Re-test Repaired Code
-    RegisterNode --> [*]
-    EndFailure --> [*]
+    Client->>Gateway: POST /api/mcp/messages (method: "initialize")
+    Gateway-->>Client: event: message (capabilities: {tools: {}}, serverInfo: {...})
+    
+    Client->>Gateway: POST /api/mcp/messages (method: "tools/list")
+    Gateway->>Registry: List active user tools for user_id
+    Gateway-->>Client: event: message (tools: [{name, description, inputSchema}, ...])
+    
+    Client->>Gateway: POST /api/mcp/messages (method: "tools/call", name, arguments)
+    Gateway->>Sandbox: Execute tool in isolated environment with AST check
+    Sandbox-->>Gateway: Execution result
+    Gateway-->>Client: event: message (content: [{type: "text", text: result}])
 ```
 
 ---
 
-## 3. Component Deep Dive
+## 3. Data Isolation & Security Invariants
 
-### 3.1 Backend Gateway (FastAPI)
-The backend gateway handles all incoming network traffic:
-* **Stateless Token Verification**: Verifies JWT access tokens (15-minute lifespan) on every authenticated endpoint.
-* **Database Session Scoping**: Uses SQLAlchemy 2.0 `async_sessionmaker` yielding isolated database transactions.
-* **WebSocket Connection Hub**: Manages bidirectional real-time event distribution with per-connection output queues and timeout-guarded message broadcasts.
-* **Safe Error Handling**: Converts internal domain exceptions into clean HTTP status codes (400, 401, 403, 404, 422) with machine-readable detail messages.
-
-### 3.2 Dynamic In-Memory MCP Registry
-Traditional Python applications require a process restart or complex `importlib.reload` mechanics to load newly written Python code. 
-The Self-Forging AI platform implements a **Multi-Tenant In-Memory Dynamic Registry** (`registry/mcp_manager.py`):
-1. **Isolated Namespaces**: Stored in a nested dictionary `_user_registries[user_id][tool_id]`.
-2. **Safe Compilation**: Uses Python's `compile(code, f"<dynamic_{name}>", "exec")` within a restricted local namespace dictionary.
-3. **Callable Extraction**: Extracts the top-level `execute` function and binds it as an asynchronous callable.
-4. **On-Demand Rehydration**: If a worker process restarts, any active tool is lazily rehydrated from PostgreSQL on its very first invocation.
-
-### 3.3 Docker Sandbox Security Barrier
-The untrusted code execution environment runs inside Docker:
-* **Pre-Cached Image (`sfa-sandbox:latest`)**: Pre-installs `pytest`, `pydantic`, `numpy`, `scipy`, and standard libraries, reducing test startup latency from 30s to under 500ms.
-* **Ephemeral Workspaces**: Each test execution creates a unique temporary directory mounted into the container at `/workspace`.
-* **Zero Network Access**: `network_mode="none"` guarantees that untrusted code cannot connect to the internet, open reverse shells, or exfiltrate environment variables.
-* **Strict Cgroups Limits**: 512MB RAM cap prevents memory exhaustion; 60s hard timeout kills infinite loops or fork bombs.
-
----
-
-## 4. Multi-Tenant Data Isolation Strategy
-
-Data isolation is enforced at four distinct levels:
-1. **Database Schema**: All sensitive tables (`tools`, `conversations`, `activity_logs`, `conversation_attachments`, `user_sessions`) enforce foreign keys with `ondelete="CASCADE"` tied to `users.id`.
-2. **Route Dependency Injection**: Every protected FastAPI route injects `user: User = Depends(get_current_user)`. Queries unconditionally filter by `where(Model.user_id == user.id)`.
-3. **In-Memory Cache Keying**: The dynamic MCP registry indexes all compiled functions under `user_id`. An attacker attempting to call `execute_tool(user_id="user_b", tool_id="tool_of_user_a")` triggers a tenant violation and is rejected.
-4. **MinIO S3 Key Prefixing**: Uploaded files and tool archives are keyed as:
-   `user-documents/{user_id}/{conversation_id}/{uuid}_{filename}`.
+1. **User Namespacing**: Every database record (`tools`, `conversations`, `messages`, `activity_logs`, `conversation_attachments`) is strictly partitioned by `user_id`.
+2. **Dual-Token Authentication**: 15-minute access tokens + 7-day cryptographically rotating refresh tokens with automatic replay detection.
+3. **AST Static Security Profiler**: AST static analysis blocks unauthorized module imports (`os`, `sys`, `socket`, `subprocess`) and dunder exploitation before any code reaches the execution environment.
+4. **Dual Streaming Architecture**:
+   - **Per-Conversation SSE**: Lightweight HTTP streaming for tokens, reasoning thoughts, and code previews.
+   - **User-Scoped WebSockets**: Global broadcast channel for system-wide background audit logs and multi-session telemetry.
+5. **Modularity Invariant**: Every frontend component and backend service file strictly obeys the `< 250 lines of code` design boundary.

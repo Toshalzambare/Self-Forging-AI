@@ -34,7 +34,7 @@ Candidate Tool Matched
 ┌──────────────────────────────────────────────┐
 │ Gate 2: Sandbox Regression Verification      │
 │ - Execute cached adversarial test suite      │
-│   in isolated Docker sandbox                 │
+│   in isolated Docker sandbox or runner       │
 │ - Verify 0 regressions on original logic     │
 └──────────────────────┬───────────────────────┘
                        │ Admitted
@@ -65,10 +65,10 @@ Candidate Tool Matched
 ### 2.2 Gate 2: Lightweight Sandbox Regression Verification
 * **Implementation**: `backend/agents/evaluation/gate_two.py` (`evaluate_regression()`)
 * **Checks Executed**:
-  1. **Isolated Execution**: Spins up an ephemeral Docker container using `sfa-sandbox:latest`.
+  1. **Isolated Execution**: Spins up an ephemeral container using `sfa-sandbox:latest` or executes inside `backend/sandbox/isolated_runner.py`.
   2. **Regression Assertion**: Mounts the tool code alongside its previously passed adversarial test suite and runs `pytest`.
   3. **Infrastructure Guard**: If the Docker daemon fails or host resources are exhausted, Gate 2 flags an `INFRASTRUCTURE_FAILURE` and safely aborts reuse *without* decaying the tool's historical quality score.
-  4. **Functional Regression**: If the tool fails its own original test suite (e.g. Due to an unhandled runtime error), it is flagged as a genuine regression.
+  4. **Functional Regression**: If the tool fails its own original test suite, it is flagged as a genuine regression.
 
 ---
 
@@ -146,7 +146,7 @@ $$R = 1.0 - \frac{1}{1 + \ln(1 + \text{reuse\_count})}$$
 
 When synthesizing unfamiliar tools or repairing complex compiler errors, LLMs often hallucinate outdated API methods or incorrect mathematical parameters.
 
-The **Research Engine** (`backend/agents/research/engine.py`):
-1. **Zero-API-Key Web Queries**: Queries DuckDuckGo HTML endpoints via `http_client.py` using rotated user-agents.
-2. **Automated Error Diagnosis**: When Pytest throws an exception (e.g. `TypeError: unsupported operand type`), `ResearchEngine.research_error()` extracts the error signature, queries developer documentation, and injects actionable repair guidance directly into the repair prompt.
+The **Research Engine** (`backend/agents/research/search_client.py` & `doc_extractor.py`):
+1. **Zero-API-Key Web Queries**: Queries search and documentation endpoints using resilient async HTTP clients.
+2. **Automated Error Diagnosis**: When Pytest throws an exception (e.g. `TypeError: unsupported operand type`), extracts the error signature, queries developer documentation, and injects actionable repair guidance directly into the repair prompt.
 3. **Rate Limiting & Safety**: Enforces a 10-second timeout and 3-result maximum to ensure agent latency remains fast and deterministic.
